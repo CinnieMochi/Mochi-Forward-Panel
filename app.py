@@ -71,8 +71,8 @@ _connection_cache: tuple[float, dict[str, object]] = (
 )
 _probe_cache: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
 
-PANEL_VERSION = "1.4.0"
-UPDATE_REPO = os.environ.get("PANEL_UPDATE_REPO", "CinnieMochi/nft-forward-panel")
+PANEL_VERSION = "1.4.1"
+UPDATE_REPO = os.environ.get("PANEL_UPDATE_REPO", "CinnieMochi/Mochi-Forward-Panel")
 UPDATE_ARCHIVE_NAME = "nft-forward-panel.tar.gz"
 LATEST_RELEASE_TTL = 900.0
 _latest_release_lock = threading.Lock()

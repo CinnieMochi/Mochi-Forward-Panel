@@ -11,7 +11,7 @@ set -Euo pipefail
 APP_NAME="nft-forward-panel"
 INSTALL_DIR="/opt/${APP_NAME}"
 DATA_DIR="${PANEL_DATA_DIR:-/var/lib/${APP_NAME}}"
-REPO="${PANEL_UPDATE_REPO:-CinnieMochi/nft-forward-panel}"
+REPO="${PANEL_UPDATE_REPO:-CinnieMochi/Mochi-Forward-Panel}"
 STATUS_FILE="${DATA_DIR}/update.status"
 LOCK_DIR="${DATA_DIR}/.update.lock"
 HEALTH_URL="http://127.0.0.1:8108/healthz"

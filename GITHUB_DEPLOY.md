@@ -10,7 +10,7 @@
 
 | 项目 | 值 |
 | --- | --- |
-| 仓库 | `CinnieMochi/nft-forward-panel`（**公开**） |
+| 仓库 | `CinnieMochi/Mochi-Forward-Panel`（**公开**） |
 | 默认分支 | `main` |
 | 发布方式 | 推送 `v*` 标签触发 GitHub Actions |
 | 发布产物 | `nft-forward-panel.tar.gz` + `nft-forward-panel.tar.gz.sha256` |
@@ -46,7 +46,7 @@ git push origin main
 ## 3. 发布一个版本
 
 ```bash
-git tag -a v1.4.0 -m "v1.4.0"
+git tag -a v1.4.1 -m "v1.4.1"
 git push origin v1.3.1
 ```
 
@@ -66,8 +66,8 @@ git push origin v1.3.1
 ### 失败之后
 
 ```bash
-gh run list --repo CinnieMochi/nft-forward-panel --limit 5
-gh run view <run-id> --repo CinnieMochi/nft-forward-panel --log-failed
+gh run list --repo CinnieMochi/Mochi-Forward-Panel --limit 5
+gh run view <run-id> --repo CinnieMochi/Mochi-Forward-Panel --log-failed
 ```
 
 修好问题后**不要移动或复用已有标签** —— 那会让已经下载过该版本的人拿到不同内容。永远递增新版本号。
@@ -80,7 +80,7 @@ gh run view <run-id> --repo CinnieMochi/nft-forward-panel --log-failed
 
 ```bash
 TS=$(date +%Y%m%d-%H%M%S)
-TAG=v1.4.0   # 必须是已有的 Release 标签
+TAG=v1.4.1   # 必须是已有的 Release 标签
 
 # 1) 备份：数据库一致性快照 + 程序目录
 sqlite3 /var/lib/nft-forward-panel/panel.db ".backup '/root/nfp-$TS.db'"
@@ -88,7 +88,7 @@ cp -a /opt/nft-forward-panel /opt/nft-forward-panel.backup-$TS
 
 # 2) 下载并校验（摘要取自 release API 的 assets[].digest）
 curl -fsSL -o /tmp/nfp.tar.gz \
-  "https://github.com/CinnieMochi/nft-forward-panel/releases/download/$TAG/nft-forward-panel.tar.gz"
+  "https://github.com/CinnieMochi/Mochi-Forward-Panel/releases/download/$TAG/nft-forward-panel.tar.gz"
 sha256sum /tmp/nfp.tar.gz   # 必须与 API 返回的摘要一致
 mkdir -p /tmp/nfp-new && tar -xzf /tmp/nfp.tar.gz -C /tmp/nfp-new
 
@@ -126,7 +126,7 @@ systemctl start nft-forward-panel
 只有当 CI 环境本身不可用、又必须发出某个已打标签的版本时才这么做。产物必须来自**同一个标签对应的提交**，不能拿工作区里的半成品打包。
 
 ```bash
-git checkout v1.4.0
+git checkout v1.4.1
 mkdir -p /tmp/nfp-dist/nft-forward-panel
 rsync -a ./ /tmp/nfp-dist/nft-forward-panel/ \
   --exclude .git --exclude .github --exclude dist --exclude .venv \
@@ -135,7 +135,7 @@ tar -C /tmp/nfp-dist -czf /tmp/nfp-dist/nft-forward-panel.tar.gz nft-forward-pan
 cd /tmp/nfp-dist
 sha256sum nft-forward-panel.tar.gz > nft-forward-panel.tar.gz.sha256
 
-gh release create v1.4.0 --repo CinnieMochi/nft-forward-panel --verify-tag \
+gh release create v1.4.1 --repo CinnieMochi/Mochi-Forward-Panel --verify-tag \
   --generate-notes nft-forward-panel.tar.gz nft-forward-panel.tar.gz.sha256
 ```
 
@@ -147,7 +147,7 @@ gh release create v1.4.0 --repo CinnieMochi/nft-forward-panel --verify-tag \
 
 ```bash
 # 最新 Release 应该是你要的版本
-curl -fsSL https://api.github.com/repos/CinnieMochi/nft-forward-panel/releases/latest \
+curl -fsSL https://api.github.com/repos/CinnieMochi/Mochi-Forward-Panel/releases/latest \
   | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["tag_name"]);
 print("\n".join(f"{a[\"name\"]}  {a[\"digest\"]}" for a in d["assets"]))'
 ```
@@ -156,7 +156,7 @@ print("\n".join(f"{a[\"name\"]}  {a[\"digest\"]}" for a in d["assets"]))'
 
 ```bash
 curl -fsSL -o /tmp/nfp.tar.gz \
-  https://github.com/CinnieMochi/nft-forward-panel/releases/latest/download/nft-forward-panel.tar.gz
+  https://github.com/CinnieMochi/Mochi-Forward-Panel/releases/latest/download/nft-forward-panel.tar.gz
 sha256sum /tmp/nfp.tar.gz
 tar -tzf /tmp/nfp.tar.gz | head
 ```

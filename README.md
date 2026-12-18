@@ -1,6 +1,6 @@
-# nftables 端口转发面板（Mochi Forward）
+# Mochi-Forward-Panel
 
-[![Release](https://github.com/CinnieMochi/nft-forward-panel/actions/workflows/release.yml/badge.svg)](https://github.com/CinnieMochi/nft-forward-panel/actions/workflows/release.yml)
+[![Release](https://github.com/CinnieMochi/Mochi-Forward-Panel/actions/workflows/release.yml/badge.svg)](https://github.com/CinnieMochi/Mochi-Forward-Panel/actions/workflows/release.yml)
 
 给一台 Linux VPS 加一个 Web 控制台，管理 nftables 的 **TCP + UDP 端口转发**：多用户、配额、限速、审计、实时流量监控，全部由一份 SQLite 数据库驱动。它在内部复刻了经典 `nft.sh` 的转发逻辑（DNAT + SNAT），但不再靠手工编辑 nftables 配置文件。
 
@@ -17,7 +17,7 @@
 
 ```bash
 # 1. 下载安装器
-curl -fsSL https://raw.githubusercontent.com/CinnieMochi/nft-forward-panel/v1.4.0/install.sh -o /tmp/nfp-install.sh
+curl -fsSL https://raw.githubusercontent.com/CinnieMochi/Mochi-Forward-Panel/v1.4.1/install.sh -o /tmp/nfp-install.sh
 
 # 2. 先审阅，再执行（不要 curl | bash）
 less /tmp/nfp-install.sh
@@ -67,7 +67,7 @@ sudo bash /tmp/nfp-install.sh --uninstall --keep-rules --yes   # 保留 nftables
 适合脚本化或重复部署。密码只通过环境变量传入，不会进 shell 历史：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/CinnieMochi/nft-forward-panel/v1.4.0/install.sh -o /tmp/nfp-install.sh
+curl -fsSL https://raw.githubusercontent.com/CinnieMochi/Mochi-Forward-Panel/v1.4.1/install.sh -o /tmp/nfp-install.sh
 sudo NFP_ADMIN_PASSWORD='至少12位的强密码' bash /tmp/nfp-install.sh \
   --non-interactive \
   --domain panel.example.com \
@@ -91,9 +91,9 @@ sudo NFP_ADMIN_PASSWORD='至少12位的强密码' bash /tmp/nfp-install.sh \
 重复执行安装器并填入**同一个域名**即可。升级会保留 `/var/lib/nft-forward-panel` 里的数据库和头像，并在覆盖前备份旧程序目录、环境文件、`/etc/nftables.conf` 和 `Caddyfile`。
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/CinnieMochi/nft-forward-panel/v1.4.0/install.sh -o /tmp/nfp-install.sh
+curl -fsSL https://raw.githubusercontent.com/CinnieMochi/Mochi-Forward-Panel/v1.4.1/install.sh -o /tmp/nfp-install.sh
 less /tmp/nfp-install.sh
-sudo bash /tmp/nfp-install.sh --version v1.4.0
+sudo bash /tmp/nfp-install.sh --version v1.4.1
 ```
 
 > 固定 `--version` 到明确的 Release 标签，不要跟着可变的 `main` 分支走。
@@ -163,7 +163,7 @@ server {
 | `PANEL_LOGIN_WINDOW_SECONDS` | `600` | 登录限流窗口 |
 | `PANEL_LOGIN_MAX_ATTEMPTS` | `20` | 窗口内允许的失败次数 |
 | `PANEL_TIMEZONE` | `Asia/Shanghai` | 月流量周期与日期显示所用时区（IANA 名称） |
-| `PANEL_UPDATE_REPO` | `CinnieMochi/nft-forward-panel` | 在线更新时拉取 Release 的仓库，改动后只接受该仓库发布且摘要匹配的包 |
+| `PANEL_UPDATE_REPO` | `CinnieMochi/Mochi-Forward-Panel` | 在线更新时拉取 Release 的仓库，改动后只接受该仓库发布且摘要匹配的包 |
 
 ---
 
@@ -312,8 +312,8 @@ flask --app app run --debug
 ## 发布流程
 
 ```bash
-git tag -a v1.4.0 -m "v1.4.0"
-git push origin v1.4.0
+git tag -a v1.4.1 -m "v1.4.1"
+git push origin v1.4.1
 ```
 
 推送 `v*` 标签会触发 [`.github/workflows/release.yml`](.github/workflows/release.yml)：跑完整测试 → `bash -n` 检查安装器 → 打包并生成 SHA-256 → **校验包内布局**（必需文件齐全、不含 `.git`/`.github`）→ 创建 GitHub Release 并附上两个资产。
@@ -355,6 +355,12 @@ sudo nfpctl status
 ---
 
 ## 版本
+
+### v1.4.1
+
+- 项目更名为 **Mochi-Forward-Panel**：GitHub 仓库改为 `CinnieMochi/Mochi-Forward-Panel`；README、文档、安装器与在线更新的默认仓库地址、界面标题与品牌名全部改用新名称（GitHub 旧地址自动重定向）。
+- 运行期技术标识**保持不变**：安装目录 `/opt/nft-forward-panel`、systemd 服务 `nft-forward-panel`、`/etc/nft-forward-panel.env`、发布包 `nft-forward-panel.tar.gz`、命令行 `nfpctl`。改名这些会中断已部署实例的在线更新与升级迁移，因此本次只更名项目与仓库。
+- 审计复核：全量 85 个测试通过；无 `eval`/`exec`/`shell=True`、无模板 `|safe`、无第三方外链脚本；响应式（≤1050 / 760 / 440px 断点、移动端侧栏抽屉、表格横向滚动）保持完好。
 
 ### v1.4.0
 

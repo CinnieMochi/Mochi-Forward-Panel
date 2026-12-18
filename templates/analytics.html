@@ -1,6 +1,6 @@
 {% extends 'base.html' %}
 {% set titles = {'bandwidth':'带宽记录','traffic':'流量统计','connections':'实时连接'} %}
-{% block title %}{{ titles[kind] }} · Mochi Forward{% endblock %}{% block page_name %}{{ titles[kind] }}{% endblock %}
+{% block title %}{{ titles[kind] }} · Mochi-Forward-Panel{% endblock %}{% block page_name %}{{ titles[kind] }}{% endblock %}
 {% block content %}
 <section class="page-heading">
   <div><p class="eyebrow">MONITORING</p><h1>{{ titles[kind] }}</h1><p class="muted">{{ '查看下行（目标→客户端）与上行（客户端→目标）实时速率及归档趋势。' if kind == 'bandwidth' else '查看整点区间的下行与上行流量消耗。' if kind == 'traffic' else '展示每条转发规则当前活跃连接数。' }}</p></div>

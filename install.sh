@@ -14,7 +14,7 @@ ENV_FILE="/etc/$APP_NAME.env"
 SERVICE_FILE="/etc/systemd/system/$APP_NAME.service"
 CADDY_SNIPPET="/etc/caddy/conf.d/$APP_NAME.caddy"
 CADDY_MAIN="/etc/caddy/Caddyfile"
-DEFAULT_REPOSITORY="CinnieMochi/nft-forward-panel"
+DEFAULT_REPOSITORY="CinnieMochi/Mochi-Forward-Panel"
 DEFAULT_HTTP_PORT=8108
 LOCAL_BIND="127.0.0.1:8108"
 
