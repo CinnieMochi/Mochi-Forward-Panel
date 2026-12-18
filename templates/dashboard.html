@@ -1,5 +1,5 @@
 {% extends 'base.html' %}
-{% block title %}概览 · Mochi-Forward-Panel{% endblock %}{% block page_name %}概览{% endblock %}
+{% block title %}概览 · Mochi Forward{% endblock %}{% block page_name %}概览{% endblock %}
 {% block content %}
 <section class="welcome-band">
   {% if user.avatar_filename %}<img class="avatar large avatar-image" src="{{ url_for('avatar_upload', filename=user.avatar_filename) }}" alt="{{ user.username }} 的头像">{% else %}<div class="avatar large">{{ user.username[0]|upper }}</div>{% endif %}

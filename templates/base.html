@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="csrf-token" content="{{ csrf_token }}">
-  <title>{% block title %}Mochi-Forward-Panel{% endblock %}</title>
+  <title>{% block title %}Mochi Forward{% endblock %}</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}">
   <script src="{{ url_for('static', filename='vendor/twemoji/twemoji.min.js') }}" defer></script>
   <script src="{{ url_for('static', filename='js/app.js') }}" defer></script>
@@ -12,7 +12,7 @@
 <body>
   {% if user %}
   <aside class="sidebar" id="sidebar">
-    <a class="brand" href="{{ url_for('dashboard') }}"><span class="brand-mark">M</span><span style="font-size:14px;line-height:1.2">Mochi-Forward-Panel<small>nftables 端口转发</small></span></a>
+    <a class="brand" href="{{ url_for('dashboard') }}"><span class="brand-mark">M</span><span>Mochi<small>Forward Console</small></span></a>
     <nav aria-label="主导航">
       <p>转发</p>
       <a class="nav-link" href="{{ url_for('dashboard') }}"><span>◫</span>概览与规则</a>
