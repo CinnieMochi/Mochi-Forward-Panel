@@ -71,7 +71,7 @@ _connection_cache: tuple[float, dict[str, object]] = (
 )
 _probe_cache: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
 
-PANEL_VERSION = "1.5.2"
+PANEL_VERSION = "1.5.3"
 UPDATE_REPO = os.environ.get("PANEL_UPDATE_REPO", "CinnieMochi/Mochi-Forward-Panel")
 UPDATE_ARCHIVE_NAME = "nft-forward-panel.tar.gz"
 LATEST_RELEASE_TTL = 900.0
@@ -382,10 +382,12 @@ def init_schema(app: Flask) -> None:
                 UNIQUE(rule_id, owner_id, bucket_at)
             );
             CREATE TABLE IF NOT EXISTS rule_totals (
-                rule_id INTEGER PRIMARY KEY,
+                listen_port INTEGER NOT NULL,
+                owner_id INTEGER NOT NULL,
                 inbound_bytes INTEGER NOT NULL DEFAULT 0,
                 outbound_bytes INTEGER NOT NULL DEFAULT 0,
-                updated_at TEXT NOT NULL DEFAULT ''
+                updated_at TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (listen_port, owner_id)
             );
             CREATE TABLE IF NOT EXISTS login_attempts (
                 remote_addr TEXT NOT NULL,
@@ -730,13 +732,52 @@ def init_schema(app: Flask) -> None:
                    VALUES ('logical_direction_history_v1', ?)""",
                 (now(),),
             )
+        rule_totals_columns = {
+            row[1] for row in connection.execute("PRAGMA table_info(rule_totals)")
+        }
+        if "listen_port" not in rule_totals_columns and "rule_id" in rule_totals_columns:
+            # v1.5.2 keyed lifetime totals by rule id.  The panel now tracks them
+            # per (listen_port, owner_id): a user keeps the port's total while the
+            # destination changes, a different user starts from zero.
+            connection.execute("ALTER TABLE rule_totals RENAME TO rule_totals_rule_id")
+            connection.execute(
+                """CREATE TABLE rule_totals (
+                       listen_port INTEGER NOT NULL,
+                       owner_id INTEGER NOT NULL,
+                       inbound_bytes INTEGER NOT NULL DEFAULT 0,
+                       outbound_bytes INTEGER NOT NULL DEFAULT 0,
+                       updated_at TEXT NOT NULL DEFAULT '',
+                       PRIMARY KEY (listen_port, owner_id)
+                   )"""
+            )
+            connection.execute(
+                """INSERT OR IGNORE INTO rule_totals
+                       (listen_port, owner_id, inbound_bytes, outbound_bytes, updated_at)
+                   SELECT r.listen_port, r.owner_id,
+                          COALESCE(SUM(o.inbound_bytes), 0),
+                          COALESCE(SUM(o.outbound_bytes), 0),
+                          COALESCE(MAX(o.updated_at), '')
+                   FROM rule_totals_rule_id o
+                   JOIN forward_rules r ON r.id = o.rule_id
+                   GROUP BY r.listen_port, r.owner_id"""
+            )
+            connection.execute("DROP TABLE rule_totals_rule_id")
+            connection.execute(
+                "INSERT INTO schema_migrations(name, applied_at) VALUES ('rule_totals_port_owner_v1', ?)",
+                (now(),),
+            )
         if connection.execute(
             "SELECT 1 FROM schema_migrations WHERE name='rule_totals_backfill_v1'"
         ).fetchone() is None:
             connection.execute(
-                """INSERT OR IGNORE INTO rule_totals (rule_id, inbound_bytes, outbound_bytes, updated_at)
-                   SELECT rule_id, COALESCE(SUM(inbound_bytes), 0), COALESCE(SUM(outbound_bytes), 0), ?
-                   FROM traffic_buckets GROUP BY rule_id""",
+                """INSERT OR IGNORE INTO rule_totals
+                       (listen_port, owner_id, inbound_bytes, outbound_bytes, updated_at)
+                   SELECT r.listen_port, t.owner_id,
+                          COALESCE(SUM(t.inbound_bytes), 0),
+                          COALESCE(SUM(t.outbound_bytes), 0), ?
+                   FROM traffic_buckets t
+                   JOIN forward_rules r ON r.id = t.rule_id
+                   GROUP BY r.listen_port, t.owner_id""",
                 (now(),),
             )
             connection.execute(
@@ -1570,8 +1611,8 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         except NftOperationError as exc:
             status = {"nft_available": False, "nft_table_loaded": False, "ip_forward": False, "firewall_available": False, "firewall": f"检测失败：{exc}"}
         rule_totals = {
-            int(item["rule_id"]): (int(item["inbound_bytes"]), int(item["outbound_bytes"]))
-            for item in connection.execute("SELECT rule_id, inbound_bytes, outbound_bytes FROM rule_totals")
+            (int(item["listen_port"]), int(item["owner_id"])): (int(item["inbound_bytes"]), int(item["outbound_bytes"]))
+            for item in connection.execute("SELECT listen_port, owner_id, inbound_bytes, outbound_bytes FROM rule_totals")
         }
         return render_template("dashboard.html", **page_context(rules=rules, owners=owners, status=status, rule_totals=rule_totals))
 
@@ -1780,6 +1821,14 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
                     (listen_port, updated.destination_ip, updated.destination_port, owner_id,
                      inbound_limit, outbound_limit, uses_owner_defaults, pause_reason, note, rule_id),
                 )
+                if int(owner_id) != int(current["owner_id"]):
+                    # Lifetime totals belong to (listen_port, owner_id): a port that
+                    # changes hands starts from zero for the new owner.  A destination
+                    # change with the same owner keeps accumulating.
+                    connection.execute(
+                        "DELETE FROM rule_totals WHERE listen_port IN (?, ?)",
+                        (int(current["listen_port"]), listen_port),
+                    )
                 warnings: list[str] = []
                 if will_be_active and (not was_active or firewall_target_changed):
                     operation_warnings = manager.firewall_open(updated)
@@ -1858,7 +1907,10 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
                     for item in remaining
                 )
                 connection.execute("DELETE FROM forward_rules WHERE id = ?", (rule_id,))
-                connection.execute("DELETE FROM rule_totals WHERE rule_id = ?", (rule_id,))
+                connection.execute(
+                    "DELETE FROM rule_totals WHERE listen_port = ? AND owner_id = ?",
+                    (removed.listen_port, removed.owner_id),
+                )
                 warnings = manager.firewall_close(removed, shared_destination)
                 queue_firewall_retry(
                     connection,
@@ -2364,11 +2416,11 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
                 )
             )
         totals_map = {
-            int(item["rule_id"]): (int(item["inbound_bytes"]), int(item["outbound_bytes"]))
-            for item in connection.execute("SELECT rule_id, inbound_bytes, outbound_bytes FROM rule_totals")
+            (int(item["listen_port"]), int(item["owner_id"])): (int(item["inbound_bytes"]), int(item["outbound_bytes"]))
+            for item in connection.execute("SELECT listen_port, owner_id, inbound_bytes, outbound_bytes FROM rule_totals")
         }
         for rule, reachability in zip(rules, probes):
-            rule_total_in, rule_total_out = totals_map.get(int(rule["id"]), (0, 0))
+            rule_total_in, rule_total_out = totals_map.get((int(rule["listen_port"]), int(rule["owner_id"])), (0, 0))
             rows.append({
                 "id": rule["id"], "owner": rule["owner_name"], "listen_port": rule["listen_port"],
                 "total_inbound_bytes": rule_total_in, "total_outbound_bytes": rule_total_out,

@@ -2,6 +2,14 @@
 
 [![Release](https://github.com/CinnieMochi/Mochi-Forward-Panel/actions/workflows/release.yml/badge.svg)](https://github.com/CinnieMochi/Mochi-Forward-Panel/actions/workflows/release.yml)
 
+## 一键安装
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/CinnieMochi/Mochi-Forward-Panel/v1.5.3/install.sh -o /tmp/nfp-install.sh && sudo bash /tmp/nfp-install.sh
+```
+
+> 在 Debian / Ubuntu 的 root 终端里执行这一条即可：下载安装器并立即运行，随后按提示选择语言与访问方式（域名 + HTTPS 或 IP + 端口 HTTP）。
+
 给一台 Linux VPS 加一个 Web 控制台，管理 nftables 的 **TCP + UDP 端口转发**：多用户、配额、限速、审计、实时流量监控，全部由一份 SQLite 数据库驱动。它在内部复刻了经典 `nft.sh` 的转发逻辑（DNAT + SNAT），但不再靠手工编辑 nftables 配置文件。
 
 - 数据源唯一：数据库是真相，`/etc/nftables.d/port-forward.conf` 只是它渲染出来的运行产物。
@@ -17,7 +25,7 @@
 
 ```bash
 # 1. 下载安装器
-curl -fsSL https://raw.githubusercontent.com/CinnieMochi/Mochi-Forward-Panel/v1.5.2/install.sh -o /tmp/nfp-install.sh
+curl -fsSL https://raw.githubusercontent.com/CinnieMochi/Mochi-Forward-Panel/v1.5.3/install.sh -o /tmp/nfp-install.sh
 
 # 2. 先审阅，再执行（不要 curl | bash）
 less /tmp/nfp-install.sh
@@ -67,7 +75,7 @@ sudo bash /tmp/nfp-install.sh --uninstall --keep-rules --yes   # 保留 nftables
 适合脚本化或重复部署。密码只通过环境变量传入，不会进 shell 历史：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/CinnieMochi/Mochi-Forward-Panel/v1.5.2/install.sh -o /tmp/nfp-install.sh
+curl -fsSL https://raw.githubusercontent.com/CinnieMochi/Mochi-Forward-Panel/v1.5.3/install.sh -o /tmp/nfp-install.sh
 sudo NFP_ADMIN_PASSWORD='至少12位的强密码' bash /tmp/nfp-install.sh \
   --non-interactive \
   --domain panel.example.com \
@@ -91,9 +99,9 @@ sudo NFP_ADMIN_PASSWORD='至少12位的强密码' bash /tmp/nfp-install.sh \
 重复执行安装器并填入**同一个域名**即可。升级会保留 `/var/lib/nft-forward-panel` 里的数据库和头像，并在覆盖前备份旧程序目录、环境文件、`/etc/nftables.conf` 和 `Caddyfile`。
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/CinnieMochi/Mochi-Forward-Panel/v1.5.2/install.sh -o /tmp/nfp-install.sh
+curl -fsSL https://raw.githubusercontent.com/CinnieMochi/Mochi-Forward-Panel/v1.5.3/install.sh -o /tmp/nfp-install.sh
 less /tmp/nfp-install.sh
-sudo bash /tmp/nfp-install.sh --version v1.5.2
+sudo bash /tmp/nfp-install.sh --version v1.5.3
 ```
 
 > 固定 `--version` 到明确的 Release 标签，不要跟着可变的 `main` 分支走。
@@ -312,8 +320,8 @@ flask --app app run --debug
 ## 发布流程
 
 ```bash
-git tag -a v1.5.2 -m "v1.5.2"
-git push origin v1.5.2
+git tag -a v1.5.3 -m "v1.5.3"
+git push origin v1.5.3
 ```
 
 推送 `v*` 标签会触发 [`.github/workflows/release.yml`](.github/workflows/release.yml)：跑完整测试 → `bash -n` 检查安装器 → 打包并生成 SHA-256 → **校验包内布局**（必需文件齐全、不含 `.git`/`.github`）→ 创建 GitHub Release 并附上两个资产。
@@ -355,6 +363,18 @@ sudo nfpctl status
 ---
 
 ## 版本
+
+### v1.5.3
+
+- **累计用量改为按「监听端口 + 用户」追踪**（此前按规则 id）：
+  - 同一用户修改转发目标 → 继续累计，不清零；
+  - 该监听端口的所属用户发生变化 → 无论目标地址是否同时改动，都从 0 重新累计；
+  - 不随时间或流量周期清零（与之前一样是终身累计）。
+  - 迁移 `rule_totals_port_owner_v1` 把 v1.5.2 的按规则累计归并到 `(listen_port, owner_id)`；`rule_totals_backfill_v1` 的回填 SQL 也改为该维度；删除规则时按 (端口, 用户) 清掉对应累计行。
+- 转发规则表：「编辑 / 删除」所在列补上表头 **「操作」**。
+- 「启用」开关交互：**关闭时弹出二次确认弹窗**（「确认停用规则」），点取消不生效；**开启无需确认**，点击直接提交。受账户策略暂停的规则仍是禁用态开关。
+- README 最前方新增**一键安装命令**（此后 README 更新都保持以此开头）。
+- 测试：93 个（新增 改目标保留累计、换用户清零 用例；回填用例改为端口+用户维度）。
 
 ### v1.5.2
 

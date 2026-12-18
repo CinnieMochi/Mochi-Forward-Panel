@@ -1683,8 +1683,8 @@ class SecurityRegressionTests(unittest.TestCase):
                 (admin_id,),
             )
             connection.execute(
-                "INSERT INTO rule_totals (rule_id, inbound_bytes, outbound_bytes, updated_at) VALUES (?, ?, ?, ?)",
-                (cursor.lastrowid, 3 * 1024 ** 3, 512 * 1024 ** 2, now()),
+                "INSERT INTO rule_totals (listen_port, owner_id, inbound_bytes, outbound_bytes, updated_at) VALUES (?, ?, ?, ?, ?)",
+                (10241, admin_id, 3 * 1024 ** 3, 512 * 1024 ** 2, now()),
             )
             connection.commit()
         finally:
@@ -1695,8 +1695,10 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertIn("usage-pill", html)
         self.assertIn("target-caret", html)
         self.assertIn("累计用量", html)
-        self.assertIn("rule-toggle-form", html)
+        self.assertIn('data-dialog-open="disable-rule-', html)
+        self.assertIn("确认停用规则", html)
         self.assertIn("启用", html)
+        self.assertIn(">操作<", html)
         self.assertNotIn("实时带宽 / 连接", html)
         self.assertNotIn("limit-column", html)
         self.assertIn(human_bytes(3 * 1024 ** 3 + 512 * 1024 ** 2), html)
@@ -1753,9 +1755,17 @@ class SecurityRegressionTests(unittest.TestCase):
     def test_rule_totals_are_backfilled_from_existing_buckets(self):
         connection = sqlite3.connect(self.web.config["DATABASE"])
         try:
+            admin_id = connection.execute("SELECT id FROM users WHERE username='admin'").fetchone()[0]
+            cursor = connection.execute(
+                """INSERT INTO forward_rules
+                   (listen_port, destination_ip, destination_port, owner_id, paused_reason, created_at)
+                   VALUES (10246, '203.0.113.7', 443, ?, '', '2026-01-01 00:00:00 UTC')""",
+                (admin_id,),
+            )
+            rule_id = cursor.lastrowid
             connection.execute(
                 "INSERT INTO traffic_buckets (rule_id, owner_id, bucket_at, inbound_bytes, outbound_bytes) VALUES (?, ?, ?, ?, ?)",
-                (777, 1, now(), 100, 50),
+                (rule_id, admin_id, now(), 100, 50),
             )
             connection.execute("DELETE FROM schema_migrations WHERE name='rule_totals_backfill_v1'")
             connection.execute("DELETE FROM rule_totals")
@@ -1775,11 +1785,72 @@ class SecurityRegressionTests(unittest.TestCase):
         connection = sqlite3.connect(self.web.config["DATABASE"])
         try:
             row = connection.execute(
-                "SELECT inbound_bytes, outbound_bytes FROM rule_totals WHERE rule_id=777"
+                "SELECT inbound_bytes, outbound_bytes FROM rule_totals WHERE listen_port=10246 AND owner_id=?",
+                (admin_id,),
             ).fetchone()
         finally:
             connection.close()
         self.assertEqual(tuple(row), (100, 50))
+
+    def test_totals_survive_destination_change_and_reset_when_owner_changes(self):
+        admin = self.web.test_client()
+        self.login(admin, "admin", "PreviewOnly!2026")
+        connection = sqlite3.connect(self.web.config["DATABASE"])
+        try:
+            admin_id = connection.execute("SELECT id FROM users WHERE username='admin'").fetchone()[0]
+            member_id = connection.execute("SELECT id FROM users WHERE username='member'").fetchone()[0]
+            cursor = connection.execute(
+                """INSERT INTO forward_rules
+                   (listen_port, destination_ip, destination_port, owner_id, paused_reason, created_at)
+                   VALUES (10111, '203.0.113.5', 443, ?, '', '2026-01-01 00:00:00 UTC')""",
+                (admin_id,),
+            )
+            rule_id = cursor.lastrowid
+            connection.execute(
+                "INSERT INTO rule_totals (listen_port, owner_id, inbound_bytes, outbound_bytes, updated_at) VALUES (?, ?, ?, ?, ?)",
+                (10111, admin_id, 1000, 200, now()),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+        token = csrf_token(admin.get("/"))
+
+        def submit(owner_id: int, destination: str):
+            with (
+                patch("app.NftManager.apply_rules"),
+                patch("app.NftManager.listening_port_in_use", return_value=False),
+                patch("app.NftManager.firewall_open", return_value=[]),
+                patch("app.NftManager.firewall_close", return_value=[]),
+            ):
+                return admin.post(f"/rules/{rule_id}/edit", data={
+                    "csrf_token": token,
+                    "listen_port": "10111",
+                    "destination_ip": destination,
+                    "destination_port": "443",
+                    "owner_id": str(owner_id),
+                    "inbound_limit_mbps": "0",
+                    "outbound_limit_mbps": "0",
+                    "note": "",
+                })
+
+        self.assertEqual(submit(admin_id, "203.0.113.6").status_code, 302)
+        connection = sqlite3.connect(self.web.config["DATABASE"])
+        try:
+            row = connection.execute(
+                "SELECT inbound_bytes, outbound_bytes FROM rule_totals WHERE listen_port=10111 AND owner_id=?",
+                (admin_id,),
+            ).fetchone()
+        finally:
+            connection.close()
+        self.assertEqual(tuple(row), (1000, 200))
+
+        self.assertEqual(submit(member_id, "203.0.113.6").status_code, 302)
+        connection = sqlite3.connect(self.web.config["DATABASE"])
+        try:
+            left = connection.execute("SELECT COUNT(*) FROM rule_totals WHERE listen_port=10111").fetchone()[0]
+        finally:
+            connection.close()
+        self.assertEqual(left, 0)
 
     def test_sidebar_marks_the_current_page(self):
         admin = self.web.test_client()
