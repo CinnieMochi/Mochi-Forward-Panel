@@ -285,11 +285,14 @@
           status.className = `connectivity ${rule.reachable ? "online" : "offline"}`;
           status.querySelector("b").textContent = rule.reachable ? `${rule.latency_ms} ms` : "失联";
         }
-        const ruleRates = readLiveRates(rule);
-        row.querySelector(".rx-rate").textContent = `下行 ↓ ${formatBytes(ruleRates.rx, "/s")}`;
-        row.querySelector(".tx-rate").textContent = `上行 ↑ ${formatBytes(ruleRates.tx, "/s")}`;
+        const totalIn = Math.max(0, Number(rule.total_inbound_bytes) || 0);
+        const totalOut = Math.max(0, Number(rule.total_outbound_bytes) || 0);
+        const upNode = row.querySelector(".usage-up");
+        const downNode = row.querySelector(".usage-down");
         const totalNode = row.querySelector(".usage-total-value");
-        if (totalNode) totalNode.textContent = formatBytes(ruleRates.rx + ruleRates.tx, "/s");
+        if (upNode) upNode.textContent = `上行 ↑ ${formatBytes(totalOut)}`;
+        if (downNode) downNode.textContent = `下行 ↓ ${formatBytes(totalIn)}`;
+        if (totalNode) totalNode.textContent = formatBytes(totalIn + totalOut);
         row.querySelector(".connection-count").textContent = rule.connections;
       });
       const list = document.querySelector("[data-connection-list]");

@@ -203,6 +203,15 @@ class TrafficMonitor:
                         delta_tx,
                     ),
                 )
+                connection.execute(
+                    """INSERT INTO rule_totals (rule_id, inbound_bytes, outbound_bytes, updated_at)
+                       VALUES (?, ?, ?, ?)
+                       ON CONFLICT(rule_id) DO UPDATE SET
+                       inbound_bytes=inbound_bytes+excluded.inbound_bytes,
+                       outbound_bytes=outbound_bytes+excluded.outbound_bytes,
+                       updated_at=excluded.updated_at""",
+                    (rule_id, delta_in, delta_out, now_text),
+                )
             result[rule_id] = {
                 "inbound_bps": inbound_bps,
                 "outbound_bps": outbound_bps,

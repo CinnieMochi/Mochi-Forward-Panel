@@ -1668,17 +1668,23 @@ class SecurityRegressionTests(unittest.TestCase):
         with patch("monitoring.socket.create_connection", side_effect=OSError("connection refused")):
             self.assertEqual(probe_tcp("203.0.113.9", 443), {"reachable": False, "latency_ms": None})
 
-    def test_rules_table_merges_bandwidth_and_connections_into_a_usage_block(self):
+    def test_rules_table_shows_cumulative_usage_block_and_enable_switch(self):
+        from app import human_bytes
+
         admin = self.web.test_client()
         self.login(admin, "admin", "PreviewOnly!2026")
         connection = sqlite3.connect(self.web.config["DATABASE"])
         try:
             admin_id = connection.execute("SELECT id FROM users WHERE username='admin'").fetchone()[0]
-            connection.execute(
+            cursor = connection.execute(
                 """INSERT INTO forward_rules
                    (listen_port, destination_ip, destination_port, owner_id, paused_reason, created_at)
                    VALUES (10241, '203.0.113.10', 443, ?, '', '2026-01-01 00:00:00 UTC')""",
                 (admin_id,),
+            )
+            connection.execute(
+                "INSERT INTO rule_totals (rule_id, inbound_bytes, outbound_bytes, updated_at) VALUES (?, ?, ?, ?)",
+                (cursor.lastrowid, 3 * 1024 ** 3, 512 * 1024 ** 2, now()),
             )
             connection.commit()
         finally:
@@ -1688,8 +1694,92 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertIn("usage-total-value", html)
         self.assertIn("usage-pill", html)
         self.assertIn("target-caret", html)
-        self.assertIn("实时带宽 / 连接", html)
-        self.assertNotIn("实时带宽（下行 / 上行）", html)
+        self.assertIn("累计用量", html)
+        self.assertIn("rule-toggle-form", html)
+        self.assertIn("启用", html)
+        self.assertNotIn("实时带宽 / 连接", html)
+        self.assertNotIn("limit-column", html)
+        self.assertIn(human_bytes(3 * 1024 ** 3 + 512 * 1024 ** 2), html)
+        self.assertIn(human_bytes(3 * 1024 ** 3), html)
+        self.assertIn(human_bytes(512 * 1024 ** 2), html)
+
+    def test_manual_disabled_rule_reports_manual_pause_reason(self):
+        connection = sqlite3.connect(self.web.config["DATABASE"])
+        connection.row_factory = sqlite3.Row
+        try:
+            member = connection.execute("SELECT * FROM users WHERE username='member'").fetchone()
+            cursor = connection.execute(
+                """INSERT INTO forward_rules
+                   (listen_port, destination_ip, destination_port, owner_id, paused_reason, manual_disabled, created_at)
+                   VALUES (10242, '203.0.113.11', 443, ?, '', 1, '2026-01-01 00:00:00 UTC')""",
+                (member["id"],),
+            )
+            rule = connection.execute("SELECT * FROM forward_rules WHERE id=?", (cursor.lastrowid,)).fetchone()
+            self.assertEqual(desired_rule_pause_reason(rule, dict(member), 0), "manual")
+        finally:
+            connection.close()
+
+    def test_toggle_rule_route_flips_manual_disabled_and_audits(self):
+        admin = self.web.test_client()
+        self.login(admin, "admin", "PreviewOnly!2026")
+        connection = sqlite3.connect(self.web.config["DATABASE"])
+        try:
+            admin_id = connection.execute("SELECT id FROM users WHERE username='admin'").fetchone()[0]
+            cursor = connection.execute(
+                """INSERT INTO forward_rules
+                   (listen_port, destination_ip, destination_port, owner_id, paused_reason, created_at)
+                   VALUES (10243, '203.0.113.12', 443, ?, '', '2026-01-01 00:00:00 UTC')""",
+                (admin_id,),
+            )
+            rule_id = cursor.lastrowid
+            connection.commit()
+        finally:
+            connection.close()
+        token = csrf_token(admin.get("/"))
+        with patch("app.reconcile_rule_state"):
+            response = admin.post(f"/rules/{rule_id}/toggle", data={"csrf_token": token})
+        self.assertEqual(response.status_code, 302)
+        connection = sqlite3.connect(self.web.config["DATABASE"])
+        try:
+            self.assertEqual(
+                connection.execute("SELECT manual_disabled FROM forward_rules WHERE id=?", (rule_id,)).fetchone()[0],
+                1,
+            )
+            actions = [row[0] for row in connection.execute("SELECT action FROM audit_events ORDER BY id DESC LIMIT 3")]
+        finally:
+            connection.close()
+        self.assertIn("rule_disabled", actions)
+
+    def test_rule_totals_are_backfilled_from_existing_buckets(self):
+        connection = sqlite3.connect(self.web.config["DATABASE"])
+        try:
+            connection.execute(
+                "INSERT INTO traffic_buckets (rule_id, owner_id, bucket_at, inbound_bytes, outbound_bytes) VALUES (?, ?, ?, ?, ?)",
+                (777, 1, now(), 100, 50),
+            )
+            connection.execute("DELETE FROM schema_migrations WHERE name='rule_totals_backfill_v1'")
+            connection.execute("DELETE FROM rule_totals")
+            connection.commit()
+        finally:
+            connection.close()
+        create_app(
+            {
+                "TESTING": True,
+                "DATA_DIR": self.web.config["DATA_DIR"],
+                "DATABASE": self.web.config["DATABASE"],
+                "FORWARD_CONFIG": self.web.config["FORWARD_CONFIG"],
+                "MAIN_CONFIG": self.web.config["MAIN_CONFIG"],
+                "SYSCTL_CONFIG": self.web.config["SYSCTL_CONFIG"],
+            }
+        )
+        connection = sqlite3.connect(self.web.config["DATABASE"])
+        try:
+            row = connection.execute(
+                "SELECT inbound_bytes, outbound_bytes FROM rule_totals WHERE rule_id=777"
+            ).fetchone()
+        finally:
+            connection.close()
+        self.assertEqual(tuple(row), (100, 50))
 
     def test_sidebar_marks_the_current_page(self):
         admin = self.web.test_client()

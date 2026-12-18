@@ -71,7 +71,7 @@ _connection_cache: tuple[float, dict[str, object]] = (
 )
 _probe_cache: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
 
-PANEL_VERSION = "1.5.1"
+PANEL_VERSION = "1.5.2"
 UPDATE_REPO = os.environ.get("PANEL_UPDATE_REPO", "CinnieMochi/Mochi-Forward-Panel")
 UPDATE_ARCHIVE_NAME = "nft-forward-panel.tar.gz"
 LATEST_RELEASE_TTL = 900.0
@@ -194,6 +194,7 @@ def pause_label(reason: str | None) -> str:
         "expired": "已到期",
         "quota": "月流量已用尽",
         "port_range": "端口超出允许范围",
+        "manual": "已手动停用",
     }.get(reason or "", "运行中")
 
 
@@ -380,6 +381,12 @@ def init_schema(app: Flask) -> None:
                 tx_bytes INTEGER NOT NULL DEFAULT 0,
                 UNIQUE(rule_id, owner_id, bucket_at)
             );
+            CREATE TABLE IF NOT EXISTS rule_totals (
+                rule_id INTEGER PRIMARY KEY,
+                inbound_bytes INTEGER NOT NULL DEFAULT 0,
+                outbound_bytes INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL DEFAULT ''
+            );
             CREATE TABLE IF NOT EXISTS login_attempts (
                 remote_addr TEXT NOT NULL,
                 attempted_at INTEGER NOT NULL
@@ -451,6 +458,7 @@ def init_schema(app: Flask) -> None:
             "paused_reason": "ALTER TABLE forward_rules ADD COLUMN paused_reason TEXT NOT NULL DEFAULT ''",
             "note": "ALTER TABLE forward_rules ADD COLUMN note TEXT NOT NULL DEFAULT ''",
             "uses_owner_defaults": "ALTER TABLE forward_rules ADD COLUMN uses_owner_defaults INTEGER NOT NULL DEFAULT 0",
+            "manual_disabled": "ALTER TABLE forward_rules ADD COLUMN manual_disabled INTEGER NOT NULL DEFAULT 0",
         }.items():
             if name not in rule_columns:
                 connection.execute(sql)
@@ -722,6 +730,19 @@ def init_schema(app: Flask) -> None:
                    VALUES ('logical_direction_history_v1', ?)""",
                 (now(),),
             )
+        if connection.execute(
+            "SELECT 1 FROM schema_migrations WHERE name='rule_totals_backfill_v1'"
+        ).fetchone() is None:
+            connection.execute(
+                """INSERT OR IGNORE INTO rule_totals (rule_id, inbound_bytes, outbound_bytes, updated_at)
+                   SELECT rule_id, COALESCE(SUM(inbound_bytes), 0), COALESCE(SUM(outbound_bytes), 0), ?
+                   FROM traffic_buckets GROUP BY rule_id""",
+                (now(),),
+            )
+            connection.execute(
+                "INSERT INTO schema_migrations(name, applied_at) VALUES ('rule_totals_backfill_v1', ?)",
+                (now(),),
+            )
         count = connection.execute("SELECT COUNT(*) FROM users").fetchone()[0]
         if count == 0:
             username = os.environ.get("PANEL_ADMIN_USERNAME", "")
@@ -968,6 +989,8 @@ def desired_rule_pause_reason(
     at: datetime | None = None,
     bonus_bytes: int = 0,
 ) -> str:
+    if int(rule["manual_disabled"] or 0):
+        return "manual"
     account_reason = desired_pause_reason(user, usage, at, bonus_bytes)
     if account_reason:
         return account_reason
@@ -1448,6 +1471,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
     app.jinja_env.filters["expiry_input"] = expiry_input_value
     app.jinja_env.filters["reset_schedule"] = format_reset_schedule
     app.jinja_env.filters["pause_label"] = pause_label
+    app.jinja_env.filters["bytes_label"] = human_bytes
     app.teardown_appcontext(close_db)
     start_policy_scheduler(app)
 
@@ -1545,7 +1569,11 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
             status = NftManager(app.config["FORWARD_CONFIG"], app.config["MAIN_CONFIG"], app.config["SYSCTL_CONFIG"]).status()
         except NftOperationError as exc:
             status = {"nft_available": False, "nft_table_loaded": False, "ip_forward": False, "firewall_available": False, "firewall": f"检测失败：{exc}"}
-        return render_template("dashboard.html", **page_context(rules=rules, owners=owners, status=status))
+        rule_totals = {
+            int(item["rule_id"]): (int(item["inbound_bytes"]), int(item["outbound_bytes"]))
+            for item in connection.execute("SELECT rule_id, inbound_bytes, outbound_bytes FROM rule_totals")
+        }
+        return render_template("dashboard.html", **page_context(rules=rules, owners=owners, status=status, rule_totals=rule_totals))
 
     @app.route("/login", methods=["GET", "POST"])
     def login() -> str | Any:
@@ -1830,6 +1858,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
                     for item in remaining
                 )
                 connection.execute("DELETE FROM forward_rules WHERE id = ?", (rule_id,))
+                connection.execute("DELETE FROM rule_totals WHERE rule_id = ?", (rule_id,))
                 warnings = manager.firewall_close(removed, shared_destination)
                 queue_firewall_retry(
                     connection,
@@ -1842,6 +1871,48 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
                 connection.commit()
             flash("端口转发已删除。" + (" " + " ".join(warnings) if warnings else ""), "success")
         except NftOperationError as exc:
+            flash(str(exc), "error")
+        return redirect(url_for("dashboard"))
+
+    @app.post("/rules/<int:rule_id>/toggle")
+    @login_required
+    def toggle_rule(rule_id: int) -> Any:
+        require_csrf()
+        user = current_user()
+        connection = get_db()
+        row = connection.execute("SELECT * FROM forward_rules WHERE id = ?", (rule_id,)).fetchone()
+        if row is None:
+            flash("这条规则不存在或已被删除。", "error")
+            return redirect(url_for("dashboard"))
+        if user["role"] != "admin" and int(row["owner_id"]) != int(user["id"]):
+            abort(403)
+        previous = int(row["manual_disabled"] or 0)
+        next_disabled = 0 if previous else 1
+        try:
+            with ApplyLock(Path(app.config["DATA_DIR"])):
+                connection.execute(
+                    "UPDATE forward_rules SET manual_disabled = ? WHERE id = ?",
+                    (next_disabled, rule_id),
+                )
+                add_audit(
+                    "rule_disabled" if next_disabled else "rule_enabled",
+                    str(rule_id),
+                    f"{row['listen_port']} → {row['destination_ip']}:{row['destination_port']}; manual_disabled={next_disabled}",
+                )
+                connection.commit()
+            reconcile_rule_state(app, force_apply=True)
+            flash("规则已停用。" if next_disabled else "规则已启用。", "success")
+        except NftOperationError as exc:
+            with ApplyLock(Path(app.config["DATA_DIR"])):
+                connection.execute(
+                    "UPDATE forward_rules SET manual_disabled = ? WHERE id = ?",
+                    (previous, rule_id),
+                )
+                connection.commit()
+            try:
+                reconcile_rule_state(app, force_apply=True)
+            except Exception:
+                app.logger.exception("Failed to restore forwarding state after a rule toggle failure")
             flash(str(exc), "error")
         return redirect(url_for("dashboard"))
 
@@ -2292,9 +2363,15 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
                     rules,
                 )
             )
+        totals_map = {
+            int(item["rule_id"]): (int(item["inbound_bytes"]), int(item["outbound_bytes"]))
+            for item in connection.execute("SELECT rule_id, inbound_bytes, outbound_bytes FROM rule_totals")
+        }
         for rule, reachability in zip(rules, probes):
+            rule_total_in, rule_total_out = totals_map.get(int(rule["id"]), (0, 0))
             rows.append({
                 "id": rule["id"], "owner": rule["owner_name"], "listen_port": rule["listen_port"],
+                "total_inbound_bytes": rule_total_in, "total_outbound_bytes": rule_total_out,
                 "destination": f"{rule['destination_ip']}:{rule['destination_port']}",
                 "reachable": reachability["reachable"], "latency_ms": reachability["latency_ms"],
                 "inbound_bps": live.get(rule["id"], {}).get("inbound_bps", 0),

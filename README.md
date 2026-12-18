@@ -17,7 +17,7 @@
 
 ```bash
 # 1. 下载安装器
-curl -fsSL https://raw.githubusercontent.com/CinnieMochi/Mochi-Forward-Panel/v1.5.1/install.sh -o /tmp/nfp-install.sh
+curl -fsSL https://raw.githubusercontent.com/CinnieMochi/Mochi-Forward-Panel/v1.5.2/install.sh -o /tmp/nfp-install.sh
 
 # 2. 先审阅，再执行（不要 curl | bash）
 less /tmp/nfp-install.sh
@@ -67,7 +67,7 @@ sudo bash /tmp/nfp-install.sh --uninstall --keep-rules --yes   # 保留 nftables
 适合脚本化或重复部署。密码只通过环境变量传入，不会进 shell 历史：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/CinnieMochi/Mochi-Forward-Panel/v1.5.1/install.sh -o /tmp/nfp-install.sh
+curl -fsSL https://raw.githubusercontent.com/CinnieMochi/Mochi-Forward-Panel/v1.5.2/install.sh -o /tmp/nfp-install.sh
 sudo NFP_ADMIN_PASSWORD='至少12位的强密码' bash /tmp/nfp-install.sh \
   --non-interactive \
   --domain panel.example.com \
@@ -91,9 +91,9 @@ sudo NFP_ADMIN_PASSWORD='至少12位的强密码' bash /tmp/nfp-install.sh \
 重复执行安装器并填入**同一个域名**即可。升级会保留 `/var/lib/nft-forward-panel` 里的数据库和头像，并在覆盖前备份旧程序目录、环境文件、`/etc/nftables.conf` 和 `Caddyfile`。
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/CinnieMochi/Mochi-Forward-Panel/v1.5.1/install.sh -o /tmp/nfp-install.sh
+curl -fsSL https://raw.githubusercontent.com/CinnieMochi/Mochi-Forward-Panel/v1.5.2/install.sh -o /tmp/nfp-install.sh
 less /tmp/nfp-install.sh
-sudo bash /tmp/nfp-install.sh --version v1.5.1
+sudo bash /tmp/nfp-install.sh --version v1.5.2
 ```
 
 > 固定 `--version` 到明确的 Release 标签，不要跟着可变的 `main` 分支走。
@@ -312,8 +312,8 @@ flask --app app run --debug
 ## 发布流程
 
 ```bash
-git tag -a v1.5.1 -m "v1.5.1"
-git push origin v1.5.1
+git tag -a v1.5.2 -m "v1.5.2"
+git push origin v1.5.2
 ```
 
 推送 `v*` 标签会触发 [`.github/workflows/release.yml`](.github/workflows/release.yml)：跑完整测试 → `bash -n` 检查安装器 → 打包并生成 SHA-256 → **校验包内布局**（必需文件齐全、不含 `.git`/`.github`）→ 创建 GitHub Release 并附上两个资产。
@@ -355,6 +355,16 @@ sudo nfpctl status
 ---
 
 ## 版本
+
+### v1.5.2
+
+- 转发规则表修正与改版：
+  - 修复列标题错位：`累计用量` 表头右对齐，与下方用量块对齐。
+  - `实时带宽 / 连接` 列改为 **`累计用量`**：展示每条规则的**累计流量**——`总计`、`上行 ↑`、`下行 ↓`（字节数，不再显示实时速率），`⚡ 实时连接 N` 药丸保留不变。
+  - 新增 `rule_totals` 表：采样时按规则累加 `inbound_bytes` / `outbound_bytes`（首次迁移用现有 `traffic_buckets` 回填）；删除规则时同步清理。
+  - `限速` 列移除；限速信息移到顶部信息条，新增「限速」块（下行 / 上行默认限速）。
+  - 新增 **`启用`** 开关列（在「操作」左侧，编辑/删除按钮不变）：`forward_rules.manual_disabled` + `POST /rules/<id>/toggle`；手动停用记为 `manual` 暂停原因（显示「已手动停用」）并从 nftables 移除，因账户策略暂停的规则开关呈禁用态。写入审计 `rule_disabled` / `rule_enabled`。
+- 测试：92 个（新增累计用量与启用开关渲染、手动暂停原因、toggle 路由审计、`rule_totals` 回填）。
 
 ### v1.5.1
 
