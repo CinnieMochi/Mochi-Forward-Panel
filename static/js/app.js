@@ -41,13 +41,17 @@
     }
     return 0;
   };
-  const readLiveWireRates = (source = {}) => ({
-    rx: firstFiniteNumber(source.rx_bps, source.inbound_bps),
-    tx: firstFiniteNumber(source.tx_bps, source.outbound_bps),
+  // Series rx = 下行 (target -> client, inbound_bytes / inbound_bps) and
+  // series tx = 上行 (client -> target, outbound_bytes / outbound_bps). The
+  // NIC-side rx/tx counters are only a fallback for payloads that predate the
+  // logical counters.
+  const readLiveRates = (source = {}) => ({
+    rx: firstFiniteNumber(source.inbound_bps, source.rx_bps),
+    tx: firstFiniteNumber(source.outbound_bps, source.tx_bps),
   });
-  const readWireTraffic = (source = {}) => ({
-    rx: firstFiniteNumber(source.rx, source.rx_bytes, source.inbound),
-    tx: firstFiniteNumber(source.tx, source.tx_bytes, source.outbound),
+  const readTraffic = (source = {}) => ({
+    rx: firstFiniteNumber(source.inbound, source.inbound_bytes, source.rx),
+    tx: firstFiniteNumber(source.outbound, source.outbound_bytes, source.tx),
   });
   const updateBandwidthGauge = (kind, bps) => {
     const gauge = document.querySelector(`[data-bandwidth-gauge="${kind}"]`);
@@ -64,7 +68,7 @@
       const progress = Math.min(1, value / 500);
       paintGauge(gauge, progress, gaugeTone(value, 100, 300));
       if (label) label.textContent = formatMbps(value);
-      gauge.setAttribute("aria-label", `${kind === "rx" ? "实时 RX 入站带宽" : "实时 TX 出站带宽"} ${formatMbps(value)} Mbps`);
+      gauge.setAttribute("aria-label", `${kind === "rx" ? "实时下行带宽" : "实时上行带宽"} ${formatMbps(value)} Mbps`);
       if (ratio < 1) requestAnimationFrame(paint);
       else gaugeState.set(gauge, target);
     };
@@ -250,7 +254,7 @@
       const response = await fetch(overview.dataset.overviewUrl, {headers: {"Accept": "application/json"}});
       if (!response.ok) throw new Error("overview request failed");
       const data = await response.json();
-      const totalRates = readLiveWireRates(data.totals);
+      const totalRates = readLiveRates(data.totals);
       document.querySelectorAll('[data-metric="rx"]').forEach((node) => { node.textContent = formatBytes(totalRates.rx, "/s"); });
       document.querySelectorAll('[data-metric="tx"]').forEach((node) => { node.textContent = formatBytes(totalRates.tx, "/s"); });
       updateBandwidthGauge("rx", totalRates.rx);
@@ -261,10 +265,10 @@
       document.querySelectorAll('[data-metric="udp-connections"]').forEach((node) => { node.textContent = data.totals.udp_connections; });
       document.querySelectorAll('[data-metric="rule-count"]').forEach((node) => { node.textContent = data.totals.rule_count; });
       document.querySelectorAll('[data-metric="previous-hour-rx"]').forEach((node) => {
-        node.textContent = formatBytes(firstFiniteNumber(data.totals.previous_hour_rx_bytes, data.totals.previous_hour_inbound_bytes));
+        node.textContent = formatBytes(firstFiniteNumber(data.totals.previous_hour_inbound_bytes, data.totals.previous_hour_rx_bytes));
       });
       document.querySelectorAll('[data-metric="previous-hour-tx"]').forEach((node) => {
-        node.textContent = formatBytes(firstFiniteNumber(data.totals.previous_hour_tx_bytes, data.totals.previous_hour_outbound_bytes));
+        node.textContent = formatBytes(firstFiniteNumber(data.totals.previous_hour_outbound_bytes, data.totals.previous_hour_tx_bytes));
       });
       connectionPoints.push(Math.max(0, Number(data.totals.connections) || 0));
       connectionPoints = connectionPoints.slice(-60);
@@ -281,9 +285,9 @@
           status.className = `connectivity ${rule.reachable ? "online" : "offline"}`;
           status.querySelector("b").textContent = rule.reachable ? `${rule.latency_ms} ms` : "失联";
         }
-        const ruleRates = readLiveWireRates(rule);
-        row.querySelector(".rx-rate").textContent = `RX ↓ ${formatBytes(ruleRates.rx, "/s")}`;
-        row.querySelector(".tx-rate").textContent = `TX ↑ ${formatBytes(ruleRates.tx, "/s")}`;
+        const ruleRates = readLiveRates(rule);
+        row.querySelector(".rx-rate").textContent = `下行 ↓ ${formatBytes(ruleRates.rx, "/s")}`;
+        row.querySelector(".tx-rate").textContent = `上行 ↑ ${formatBytes(ruleRates.tx, "/s")}`;
         row.querySelector(".connection-count").textContent = rule.connections;
       });
       const list = document.querySelector("[data-connection-list]");
@@ -450,7 +454,7 @@
       historyRows.slice(start, start + historyPageSize).forEach((point) => {
         const row = document.createElement("tr");
         const rate = historyPanel.dataset.chartKind === "bandwidth";
-        const traffic = readWireTraffic(point);
+        const traffic = readTraffic(point);
         const values = rate
           ? [point.period, formatBytes(traffic.rx / historyInterval, "/s"), formatBytes(traffic.tx / historyInterval, "/s")]
           : [point.period, formatBytes(traffic.rx), formatBytes(traffic.tx)];
@@ -483,7 +487,7 @@
     if (!response.ok) return;
     const data = await response.json();
     const rawPoints = data.points.map((point) => {
-      const traffic = readWireTraffic(point);
+      const traffic = readTraffic(point);
       return {...point, period: periodLabel(point.period, days), rx: traffic.rx, tx: traffic.tx};
     });
     historyInterval = Number(data.interval_seconds) || 1;

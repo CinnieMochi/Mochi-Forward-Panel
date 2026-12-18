@@ -71,7 +71,7 @@ _connection_cache: tuple[float, dict[str, object]] = (
 )
 _probe_cache: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
 
-PANEL_VERSION = "1.3.3"
+PANEL_VERSION = "1.4.0"
 UPDATE_REPO = os.environ.get("PANEL_UPDATE_REPO", "CinnieMochi/nft-forward-panel")
 UPDATE_ARCHIVE_NAME = "nft-forward-panel.tar.gz"
 LATEST_RELEASE_TTL = 900.0
@@ -491,6 +491,10 @@ def init_schema(app: Flask) -> None:
             """SELECT 1 FROM schema_migrations
                WHERE name='physical_rx_tx_history_v1'"""
         ).fetchone() is None
+        logical_history_migration = connection.execute(
+            """SELECT 1 FROM schema_migrations
+               WHERE name='logical_direction_history_v1'"""
+        ).fetchone() is None
         if "rx_bytes" not in traffic_columns:
             connection.execute(
                 "ALTER TABLE traffic_buckets ADD COLUMN rx_bytes INTEGER NOT NULL DEFAULT 0"
@@ -661,6 +665,63 @@ def init_schema(app: Flask) -> None:
                    VALUES ('physical_rx_tx_history_v1', ?)""",
                 (now(),),
             )
+        if logical_history_migration:
+            # Billing moved from the NIC-side pair (rx+tx, which counts every
+            # forwarded byte twice) to the logical directions (one copy). Keep
+            # the usage already shown for the current cycle unchanged by folding
+            # the difference into the calibration offset; like any other offset
+            # it expires with the cycle.
+            migrated_at = datetime.now(timezone.utc)
+            owners_for_usage = connection.execute(
+                """SELECT id, monthly_reset_day, monthly_reset_minute,
+                          usage_offset_bytes, usage_offset_cycle_start
+                   FROM users"""
+            ).fetchall()
+            for (
+                owner_id,
+                reset_day,
+                reset_minute,
+                usage_offset,
+                offset_cycle_start,
+            ) in owners_for_usage:
+                owner_policy = {
+                    "monthly_reset_day": reset_day,
+                    "monthly_reset_minute": reset_minute,
+                }
+                cycle_start = monthly_cycle_start(
+                    owner_policy, migrated_at
+                ).strftime(UTC_TIME_FORMAT)
+                totals = connection.execute(
+                    """SELECT
+                           COALESCE(SUM(CASE WHEN rx_bytes = 0 AND tx_bytes = 0
+                                             THEN inbound_bytes + outbound_bytes
+                                             ELSE rx_bytes + tx_bytes END), 0),
+                           COALESCE(SUM(inbound_bytes) + SUM(outbound_bytes), 0)
+                       FROM traffic_buckets
+                       WHERE owner_id=? AND bucket_at>=?""",
+                    (owner_id, cycle_start),
+                ).fetchone()
+                wire_usage, logical_usage = int(totals[0]), int(totals[1])
+                active_offset = (
+                    int(usage_offset)
+                    if (offset_cycle_start or "") == cycle_start
+                    else 0
+                )
+                connection.execute(
+                    """UPDATE users
+                       SET usage_offset_bytes=?, usage_offset_cycle_start=?
+                       WHERE id=?""",
+                    (
+                        active_offset + (wire_usage - logical_usage),
+                        cycle_start,
+                        owner_id,
+                    ),
+                )
+            connection.execute(
+                """INSERT INTO schema_migrations(name, applied_at)
+                   VALUES ('logical_direction_history_v1', ?)""",
+                (now(),),
+            )
         count = connection.execute("SELECT COUNT(*) FROM users").fetchone()[0]
         if count == 0:
             username = os.environ.get("PANEL_ADMIN_USERNAME", "")
@@ -790,13 +851,13 @@ def measured_monthly_usage(
     at: datetime | None = None,
 ) -> int:
     start = monthly_cycle_start(user, at).strftime(UTC_TIME_FORMAT)
-    # Buckets written before the wire-direction counters existed only carry
-    # inbound/outbound, so billing on rx+tx alone would silently reset every
-    # account's current-cycle usage on upgrade. Fall back per row: rows without
-    # any wire sample are billed on the logical pair, newer rows on rx+tx.
+    # Billing follows the logical directions: inbound_bytes is the reply path
+    # (target -> client, the 下行 side) and outbound_bytes the forward path
+    # (client -> target, the 上行 side). Each forwarded byte is counted once,
+    # and traffic discarded by the per-rule limiter is excluded because those
+    # counters sit after the policing rule.
     row = connection.execute(
-        "SELECT COALESCE(SUM(CASE WHEN rx_bytes = 0 AND tx_bytes = 0 "
-        "THEN inbound_bytes + outbound_bytes ELSE rx_bytes + tx_bytes END), 0) "
+        "SELECT COALESCE(SUM(inbound_bytes) + SUM(outbound_bytes), 0) "
         "FROM traffic_buckets WHERE owner_id=? AND bucket_at>=?",
         (user["id"], start),
     ).fetchone()
@@ -1548,8 +1609,8 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
             if int(owner["max_rules"]) > 0 and rule_count >= int(owner["max_rules"]):
                 raise NftOperationError(f"该用户最多可创建 {owner['max_rules']} 条转发规则。")
             if user["role"] == "admin":
-                inbound_limit = parse_bounded_int(request.form.get("inbound_limit_mbps", "0"), "入站带宽限制", 0, 100000)
-                outbound_limit = parse_bounded_int(request.form.get("outbound_limit_mbps", "0"), "出站带宽限制", 0, 100000)
+                inbound_limit = parse_bounded_int(request.form.get("inbound_limit_mbps", "0"), "下行带宽限制", 0, 100000)
+                outbound_limit = parse_bounded_int(request.form.get("outbound_limit_mbps", "0"), "上行带宽限制", 0, 100000)
                 uses_owner_defaults = 0
             else:
                 inbound_limit = int(owner["default_inbound_mbps"])
@@ -1646,8 +1707,8 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
                         raise NftOperationError("该端口已被本机服务监听。仅管理员确认风险后可以继续修改。")
 
                 if user["role"] == "admin":
-                    inbound_limit = parse_bounded_int(request.form.get("inbound_limit_mbps", "0"), "入站带宽限制", 0, 100000)
-                    outbound_limit = parse_bounded_int(request.form.get("outbound_limit_mbps", "0"), "出站带宽限制", 0, 100000)
+                    inbound_limit = parse_bounded_int(request.form.get("inbound_limit_mbps", "0"), "下行带宽限制", 0, 100000)
+                    outbound_limit = parse_bounded_int(request.form.get("outbound_limit_mbps", "0"), "上行带宽限制", 0, 100000)
                     uses_owner_defaults = 0
                 else:
                     uses_owner_defaults = int(current["uses_owner_defaults"])
@@ -1890,8 +1951,8 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
             max_rules = parse_bounded_int(request.form.get("max_rules"), "规则上限", 0, 10000)
             port_min = NftManager.validate_port(request.form.get("port_min", "1024"))
             port_max = NftManager.validate_port(request.form.get("port_max", "65535"))
-            inbound = parse_bounded_int(request.form.get("default_inbound_mbps"), "默认入站带宽限制", 0, 100000)
-            outbound = parse_bounded_int(request.form.get("default_outbound_mbps"), "默认出站带宽限制", 0, 100000)
+            inbound = parse_bounded_int(request.form.get("default_inbound_mbps"), "默认下行带宽限制", 0, 100000)
+            outbound = parse_bounded_int(request.form.get("default_outbound_mbps"), "默认上行带宽限制", 0, 100000)
             quota_gib = parse_bounded_float(request.form.get("monthly_quota_gib"), "月流量额度", 0, 1048576)
             used_traffic_raw = request.form.get("used_traffic_gib")
             expires_at = validate_expiry(request.form.get("expires_at", ""))

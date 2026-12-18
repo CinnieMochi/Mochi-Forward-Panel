@@ -17,7 +17,7 @@
 
 ```bash
 # 1. 下载安装器
-curl -fsSL https://raw.githubusercontent.com/CinnieMochi/nft-forward-panel/v1.3.3/install.sh -o /tmp/nfp-install.sh
+curl -fsSL https://raw.githubusercontent.com/CinnieMochi/nft-forward-panel/v1.4.0/install.sh -o /tmp/nfp-install.sh
 
 # 2. 先审阅，再执行（不要 curl | bash）
 less /tmp/nfp-install.sh
@@ -67,7 +67,7 @@ sudo bash /tmp/nfp-install.sh --uninstall --keep-rules --yes   # 保留 nftables
 适合脚本化或重复部署。密码只通过环境变量传入，不会进 shell 历史：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/CinnieMochi/nft-forward-panel/v1.3.3/install.sh -o /tmp/nfp-install.sh
+curl -fsSL https://raw.githubusercontent.com/CinnieMochi/nft-forward-panel/v1.4.0/install.sh -o /tmp/nfp-install.sh
 sudo NFP_ADMIN_PASSWORD='至少12位的强密码' bash /tmp/nfp-install.sh \
   --non-interactive \
   --domain panel.example.com \
@@ -91,9 +91,9 @@ sudo NFP_ADMIN_PASSWORD='至少12位的强密码' bash /tmp/nfp-install.sh \
 重复执行安装器并填入**同一个域名**即可。升级会保留 `/var/lib/nft-forward-panel` 里的数据库和头像，并在覆盖前备份旧程序目录、环境文件、`/etc/nftables.conf` 和 `Caddyfile`。
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/CinnieMochi/nft-forward-panel/v1.3.3/install.sh -o /tmp/nfp-install.sh
+curl -fsSL https://raw.githubusercontent.com/CinnieMochi/nft-forward-panel/v1.4.0/install.sh -o /tmp/nfp-install.sh
 less /tmp/nfp-install.sh
-sudo bash /tmp/nfp-install.sh --version v1.3.3
+sudo bash /tmp/nfp-install.sh --version v1.4.0
 ```
 
 > 固定 `--version` 到明确的 Release 标签，不要跟着可变的 `main` 分支走。
@@ -188,10 +188,11 @@ server {
 ## 流量口径与限速
 
 - 每条规则同时转发 TCP 和 UDP，只支持 IPv4。
-- 计费口径是**网卡方向的 RX + TX 合计**：`wire_prerouting`(-90) / `wire_postrouting`(+300) 两条 filter 链分别统计物理入向和出向字节。NAT 链只看每个连接的首包，所以逻辑方向另外记在 `forwarding`(+20) 钩子跳转的 `nfp_in_*` / `nfp_out_*` 链里。
+- 计费口径是**逻辑方向的上行 + 下行合计**：`forwarding`(+20) 钩子跳转的 `nfp_in_*` 记**下行**（目标 → 客户端），`nfp_out_*` 记**上行**（客户端 → 目标）。每个被转发的字节只计一次；被限速丢弃的包不计（counter 在 `limit rate over … drop` 之后）。
+- 网卡方向另有 `wire_prerouting`(-90) / `wire_postrouting`(+300) 两条 filter 链的 `rx/tx` 计数，仅作运维参考：转发的每个字节进出各记一次，所以 rx 恒等于 tx，不再用于计费与界面展示。
 - 每 5 分钟聚合进 `traffic_buckets`，保留 60 天。
-- 限速用 `limit rate over N kbytes/second drop`，N = Mbps × 125，进出方向各自独立。
-- 老版本写入的历史桶只有 `inbound/outbound` 没有 `rx/tx`，计费时会按行回退到逻辑口径，升级不会清空当期已用流量。
+- 限速用 `limit rate over N kbytes/second drop`，N = Mbps × 125，下行（`inbound_limit_mbps`）与上行（`outbound_limit_mbps`）各自独立。
+- 从 v1.3.x 的网卡口径切换过来时，会一次性把差额写入用户的 `usage_offset_bytes`，使当个计费周期显示的「已用流量」保持连续；该 offset 随周期结束自动失效，之后完全按逻辑口径计算。
 
 ---
 
@@ -311,8 +312,8 @@ flask --app app run --debug
 ## 发布流程
 
 ```bash
-git tag -a v1.3.3 -m "v1.3.3"
-git push origin v1.3.3
+git tag -a v1.4.0 -m "v1.4.0"
+git push origin v1.4.0
 ```
 
 推送 `v*` 标签会触发 [`.github/workflows/release.yml`](.github/workflows/release.yml)：跑完整测试 → `bash -n` 检查安装器 → 打包并生成 SHA-256 → **校验包内布局**（必需文件齐全、不含 `.git`/`.github`）→ 创建 GitHub Release 并附上两个资产。
@@ -354,6 +355,14 @@ sudo nfpctl status
 ---
 
 ## 版本
+
+### v1.4.0
+
+- **计费口径改为逻辑方向**：已用流量 = 下行（目标→客户端，`inbound_bytes`）+ 上行（客户端→目标，`outbound_bytes`），每个转发字节只计一次。此前用网卡方向 `rx+tx`，同一个字节进出各记一次、用量约为实际的 2 倍，且 RX 恒等于 TX。
+- 一次性迁移：把「旧口径本期已用 − 新口径本期已用」写入 `usage_offset_bytes`（`schema_migrations` 记录 `logical_direction_history_v1`），保证升级当刻每个账号看到的已用流量不变；下一周期起按新口径自然计算。
+- 界面用词统一：带宽记录、流量统计、仪表盘与规则列表的「RX 入站 / TX 出站」改为「下行 / 上行」；限速标签「入站限速 / 出站限速」改为「下行限速 / 上行限速」（`inbound_limit_mbps` 限下行，`outbound_limit_mbps` 限上行）。
+- 网卡方向 `rx/tx` 计数器继续采集并保留在桶里，仅作参考，不再参与计费与展示。
+- 测试：新增 4 个用例——计费按逻辑方向计数、迁移保持当期已用连续、页面文案、history 接口列——共 85 个。
 
 ### v1.3.3
 

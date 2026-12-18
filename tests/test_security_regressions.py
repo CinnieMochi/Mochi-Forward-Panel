@@ -22,8 +22,10 @@ from app import (
     create_app,
     desired_pause_reason,
     desired_rule_pause_reason,
+    measured_monthly_usage,
     monthly_cycle_end,
     monthly_cycle_start,
+    monthly_usage,
     now,
     package_breakdown,
     reconcile_rule_state,
@@ -1539,6 +1541,107 @@ class SecurityRegressionTests(unittest.TestCase):
         finally:
             connection.close()
         self.assertEqual(left, 0)
+
+
+    def test_billing_counts_logical_directions_once(self):
+        connection = sqlite3.connect(self.web.config["DATABASE"])
+        connection.row_factory = sqlite3.Row
+        try:
+            owner = connection.execute("SELECT id FROM users WHERE username='member'").fetchone()[0]
+            connection.execute(
+                "INSERT INTO traffic_buckets (rule_id, owner_id, bucket_at, inbound_bytes, outbound_bytes, rx_bytes, tx_bytes) "
+                "VALUES (0, ?, ?, 40, 10, 500, 500)",
+                (owner, now()),
+            )
+            connection.commit()
+            row = connection.execute("SELECT * FROM users WHERE id=?", (owner,)).fetchone()
+            # inbound (target -> client) + outbound (client -> target), counted once;
+            # the NIC-side rx/tx pair must no longer drive the bill.
+            self.assertEqual(measured_monthly_usage(connection, row), 50)
+            self.assertEqual(monthly_usage(connection, row), 50)
+        finally:
+            connection.close()
+
+    def test_accounting_switch_keeps_current_cycle_usage_continuous(self):
+        connection = sqlite3.connect(self.web.config["DATABASE"])
+        connection.row_factory = sqlite3.Row
+        try:
+            row = connection.execute("SELECT * FROM users WHERE username='member'").fetchone()
+            owner = row["id"]
+            connection.execute(
+                "INSERT INTO traffic_buckets (rule_id, owner_id, bucket_at, inbound_bytes, outbound_bytes, rx_bytes, tx_bytes) "
+                "VALUES (0, ?, ?, 40, 10, 50, 50)",
+                (owner, now()),
+            )
+            # roll the one-time migration back so create_app() performs it again
+            connection.execute("DELETE FROM schema_migrations WHERE name='logical_direction_history_v1'")
+            connection.execute(
+                "UPDATE users SET usage_offset_bytes=0, usage_offset_cycle_start='' WHERE id=?",
+                (owner,),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+        create_app(
+            {
+                "TESTING": True,
+                "DATA_DIR": self.web.config["DATA_DIR"],
+                "DATABASE": self.web.config["DATABASE"],
+                "FORWARD_CONFIG": self.web.config["FORWARD_CONFIG"],
+                "MAIN_CONFIG": self.web.config["MAIN_CONFIG"],
+                "SYSCTL_CONFIG": self.web.config["SYSCTL_CONFIG"],
+            }
+        )
+        connection = sqlite3.connect(self.web.config["DATABASE"])
+        connection.row_factory = sqlite3.Row
+        try:
+            row = connection.execute("SELECT * FROM users WHERE username='member'").fetchone()
+            # before the switch the panel showed rx+tx = 100 for this cycle
+            self.assertEqual(monthly_usage(connection, row), 100)
+            self.assertEqual(int(row["usage_offset_bytes"]), 50)
+            # the offset is cycle-scoped: once the cycle rolls over, usage is pure logical
+            self.assertEqual(monthly_usage(connection, row, monthly_cycle_end(row)), 0)
+        finally:
+            connection.close()
+
+    def test_analytics_pages_use_downlink_uplink_wording(self):
+        admin = self.web.test_client()
+        self.login(admin, "admin", "PreviewOnly!2026")
+        bandwidth = admin.get("/analytics/bandwidth").get_data(as_text=True)
+        traffic = admin.get("/analytics/traffic").get_data(as_text=True)
+        dashboard = admin.get("/").get_data(as_text=True)
+        self.assertIn("实时下行", bandwidth)
+        self.assertIn("实时上行", bandwidth)
+        self.assertNotIn("RX 入站", bandwidth)
+        self.assertNotIn("TX 出站", bandwidth)
+        self.assertIn("上一整点下行", traffic)
+        self.assertNotIn("RX 入站", traffic)
+        self.assertIn("实时下行带宽", dashboard)
+        self.assertNotIn("RX 入站", dashboard)
+        script = (Path(__file__).resolve().parent.parent / "static" / "js" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("rx: firstFiniteNumber(source.inbound, source.inbound_bytes, source.rx)", script)
+        self.assertIn("tx: firstFiniteNumber(source.outbound, source.outbound_bytes, source.tx)", script)
+
+    def test_history_api_exposes_logical_columns(self):
+        admin = self.web.test_client()
+        self.login(admin, "admin", "PreviewOnly!2026")
+        connection = sqlite3.connect(self.web.config["DATABASE"])
+        try:
+            owner = connection.execute("SELECT id FROM users WHERE username='member'").fetchone()[0]
+            connection.execute(
+                "INSERT INTO traffic_buckets (rule_id, owner_id, bucket_at, inbound_bytes, outbound_bytes, rx_bytes, tx_bytes) "
+                "VALUES (0, ?, ?, 40, 10, 500, 500)",
+                (owner, now()),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+        response = admin.get("/api/history?kind=bandwidth&days=1")
+        self.assertEqual(response.status_code, 200)
+        points = response.get_json()["points"]
+        self.assertTrue(points)
+        totals = {key: sum(int(point[key] or 0) for point in points) for key in ("inbound", "outbound")}
+        self.assertEqual(totals, {"inbound": 40, "outbound": 10})
 
 
 if __name__ == "__main__":
