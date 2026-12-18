@@ -17,7 +17,7 @@
 
 ```bash
 # 1. 下载安装器
-curl -fsSL https://raw.githubusercontent.com/CinnieMochi/Mochi-Forward-Panel/v1.4.2/install.sh -o /tmp/nfp-install.sh
+curl -fsSL https://raw.githubusercontent.com/CinnieMochi/Mochi-Forward-Panel/v1.5.0/install.sh -o /tmp/nfp-install.sh
 
 # 2. 先审阅，再执行（不要 curl | bash）
 less /tmp/nfp-install.sh
@@ -67,7 +67,7 @@ sudo bash /tmp/nfp-install.sh --uninstall --keep-rules --yes   # 保留 nftables
 适合脚本化或重复部署。密码只通过环境变量传入，不会进 shell 历史：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/CinnieMochi/Mochi-Forward-Panel/v1.4.2/install.sh -o /tmp/nfp-install.sh
+curl -fsSL https://raw.githubusercontent.com/CinnieMochi/Mochi-Forward-Panel/v1.5.0/install.sh -o /tmp/nfp-install.sh
 sudo NFP_ADMIN_PASSWORD='至少12位的强密码' bash /tmp/nfp-install.sh \
   --non-interactive \
   --domain panel.example.com \
@@ -91,9 +91,9 @@ sudo NFP_ADMIN_PASSWORD='至少12位的强密码' bash /tmp/nfp-install.sh \
 重复执行安装器并填入**同一个域名**即可。升级会保留 `/var/lib/nft-forward-panel` 里的数据库和头像，并在覆盖前备份旧程序目录、环境文件、`/etc/nftables.conf` 和 `Caddyfile`。
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/CinnieMochi/Mochi-Forward-Panel/v1.4.2/install.sh -o /tmp/nfp-install.sh
+curl -fsSL https://raw.githubusercontent.com/CinnieMochi/Mochi-Forward-Panel/v1.5.0/install.sh -o /tmp/nfp-install.sh
 less /tmp/nfp-install.sh
-sudo bash /tmp/nfp-install.sh --version v1.4.2
+sudo bash /tmp/nfp-install.sh --version v1.5.0
 ```
 
 > 固定 `--version` 到明确的 Release 标签，不要跟着可变的 `main` 分支走。
@@ -274,7 +274,7 @@ flowchart LR
 | 线程 | 周期 | 职责 |
 | --- | --- | --- |
 | 策略对账 | 2 s | 结算流量 → 重算每条规则的暂停原因 → 仅在有变化时重建 nft 表 → 同步防火墙 → 写审计 |
-| 实时可观测 | 2 s | conntrack 连接快照 + 线程池 TCP 延迟探测，结果进内存缓存 |
+| 实时可观测 | 2 s | conntrack 连接快照 + 线程池 ICMP echo 延迟探测（raw socket，按目标 IP 探测），结果进内存缓存 |
 
 HTTP 请求只读缓存，不做任何 conntrack 调用或 socket 探测——这是面板能 2 秒刷一次还不卡住的原因。
 
@@ -312,8 +312,8 @@ flask --app app run --debug
 ## 发布流程
 
 ```bash
-git tag -a v1.4.2 -m "v1.4.2"
-git push origin v1.4.2
+git tag -a v1.5.0 -m "v1.5.0"
+git push origin v1.5.0
 ```
 
 推送 `v*` 标签会触发 [`.github/workflows/release.yml`](.github/workflows/release.yml)：跑完整测试 → `bash -n` 检查安装器 → 打包并生成 SHA-256 → **校验包内布局**（必需文件齐全、不含 `.git`/`.github`）→ 创建 GitHub Release 并附上两个资产。
@@ -355,6 +355,12 @@ sudo nfpctl status
 ---
 
 ## 版本
+
+### v1.5.0
+
+- 延迟探测改为 **ICMP echo**：`monitoring.probe_icmp()` 用 raw socket 向目标 IP 发一个 echo request，按 identifier/sequence 匹配回包，RTT 保留 1 位小数；超时 1.5 秒。不再对目标端口做 TCP 握手，**纯 UDP 目标不再被误报「失联」**。探测仍由后台线程每 2 秒刷新、只探未暂停的规则，结果进内存缓存供 `/api/overview` 读取。
+- 侧边栏新增**当前页面高亮**：激活的导航项使用蓝色底 + 左侧色条 + 加粗文字（`.nav-link.active`），并标注 `aria-current="page"`；移动端抽屉同样生效。
+- 测试：新增 3 个用例（ICMP 回包解析与 RTT、无 raw socket 权限时返回不可达、侧栏当前页高亮），共 88 个。
 
 ### v1.4.2
 

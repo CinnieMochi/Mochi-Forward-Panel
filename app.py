@@ -33,7 +33,7 @@ from flask import Flask, abort, current_app, flash, g, jsonify, redirect, render
 from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from monitoring import TrafficMonitor, probe_tcp, prune_traffic_buckets, reset_counter_baselines
+from monitoring import TrafficMonitor, probe_icmp, prune_traffic_buckets, reset_counter_baselines
 from nft_manager import ForwardRule, NftManager, NftOperationError
 
 
@@ -71,7 +71,7 @@ _connection_cache: tuple[float, dict[str, object]] = (
 )
 _probe_cache: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
 
-PANEL_VERSION = "1.4.2"
+PANEL_VERSION = "1.5.0"
 UPDATE_REPO = os.environ.get("PANEL_UPDATE_REPO", "CinnieMochi/Mochi-Forward-Panel")
 UPDATE_ARCHIVE_NAME = "nft-forward-panel.tar.gz"
 LATEST_RELEASE_TTL = 900.0
@@ -1213,7 +1213,7 @@ def launch_self_update(app: Flask, tag: str | None) -> tuple[bool, str]:
 
 
 def refresh_live_observability(app: Flask) -> None:
-    """Refresh conntrack and unchanged TCP latency probes outside web requests."""
+    """Refresh conntrack and ICMP latency probes outside web requests."""
     global _connection_cache
     connection = sqlite3.connect(app.config["DATABASE"], timeout=15)
     connection.row_factory = sqlite3.Row
@@ -1229,7 +1229,7 @@ def refresh_live_observability(app: Flask) -> None:
     connection_snapshot = manager.connection_snapshot()
     targets = sorted({(str(row["destination_ip"]), int(row["destination_port"])) for row in rules})
     with ThreadPoolExecutor(max_workers=min(16, max(1, len(targets)))) as executor:
-        results = list(executor.map(lambda target: probe_tcp(target[0], target[1]), targets))
+        results = list(executor.map(lambda target: probe_icmp(target[0]), targets))
     sampled_at = time.monotonic()
     with _live_cache_lock:
         _connection_cache = (sampled_at, connection_snapshot)

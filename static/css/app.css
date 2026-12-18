@@ -97,3 +97,6 @@ dialog{max-height:calc(100dvh - 24px);overflow:hidden}
 .metric-card .metric-package{position:relative;z-index:2;margin-top:7px}
 .metric-card .metric-package{white-space:nowrap;font-size:10px;line-height:1.5;padding:1px 8px}
 @media (max-width:1400px){.traffic-metric{padding-right:86px}.metric-card .bandwidth-gauge{width:58px;height:58px;right:12px}.metric-card .bandwidth-gauge-copy b{font-size:12px}.metric-card strong{font-size:17px}}
+
+.nav-link.active{background:var(--blue-soft);color:var(--blue);font-weight:700;box-shadow:inset 3px 0 0 var(--blue)}
+.nav-link.active span{color:var(--blue)}

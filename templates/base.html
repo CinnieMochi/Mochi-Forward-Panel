@@ -13,19 +13,20 @@
   {% if user %}
   <aside class="sidebar" id="sidebar">
     <a class="brand" href="{{ url_for('dashboard') }}"><span class="brand-mark">M</span><span>Mochi<small>Forward Console</small></span></a>
+    {% set analytics_kind = ((request.view_args or {}).get('kind') or '') if request.endpoint == 'analytics' else '' %}
     <nav aria-label="主导航">
       <p>转发</p>
-      <a class="nav-link" href="{{ url_for('dashboard') }}"><span>◫</span>概览与规则</a>
-      <a class="nav-link" href="{{ url_for('analytics', kind='bandwidth') }}"><span>↕</span>带宽记录</a>
-      <a class="nav-link" href="{{ url_for('analytics', kind='traffic') }}"><span>▥</span>流量统计</a>
-      <a class="nav-link" href="{{ url_for('analytics', kind='connections') }}"><span>⌁</span>实时连接</a>
+      <a class="nav-link{% if request.endpoint == 'dashboard' %} active{% endif %}"{% if request.endpoint == 'dashboard' %} aria-current="page"{% endif %} href="{{ url_for('dashboard') }}"><span>◫</span>概览与规则</a>
+      <a class="nav-link{% if analytics_kind == 'bandwidth' %} active{% endif %}"{% if analytics_kind == 'bandwidth' %} aria-current="page"{% endif %} href="{{ url_for('analytics', kind='bandwidth') }}"><span>↕</span>带宽记录</a>
+      <a class="nav-link{% if analytics_kind == 'traffic' %} active{% endif %}"{% if analytics_kind == 'traffic' %} aria-current="page"{% endif %} href="{{ url_for('analytics', kind='traffic') }}"><span>▥</span>流量统计</a>
+      <a class="nav-link{% if analytics_kind == 'connections' %} active{% endif %}"{% if analytics_kind == 'connections' %} aria-current="page"{% endif %} href="{{ url_for('analytics', kind='connections') }}"><span>⌁</span>实时连接</a>
       {% if user.role == 'admin' %}
       <p>管理</p>
-      <a class="nav-link" href="{{ url_for('users') }}"><span>◎</span>用户与策略</a>
-      <a class="nav-link" href="{{ url_for('audit') }}"><span>≡</span>操作审计</a>
+      <a class="nav-link{% if request.endpoint == 'users' %} active{% endif %}"{% if request.endpoint == 'users' %} aria-current="page"{% endif %} href="{{ url_for('users') }}"><span>◎</span>用户与策略</a>
+      <a class="nav-link{% if request.endpoint == 'audit' %} active{% endif %}"{% if request.endpoint == 'audit' %} aria-current="page"{% endif %} href="{{ url_for('audit') }}"><span>≡</span>操作审计</a>
       {% endif %}
       <p>账户</p>
-      <a class="nav-link" href="{{ url_for('profile') }}"><span>◇</span>个人信息</a>
+      <a class="nav-link{% if request.endpoint == 'profile' %} active{% endif %}"{% if request.endpoint == 'profile' %} aria-current="page"{% endif %} href="{{ url_for('profile') }}"><span>◇</span>个人信息</a>
     </nav>
     <button class="sidebar-status" type="button" data-dialog-open="version-dialog" title="查看版本信息" aria-label="查看版本信息">
       <span class="status-line"><i></i> 控制台运行中</span>

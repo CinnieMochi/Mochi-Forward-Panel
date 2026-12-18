@@ -1,6 +1,7 @@
 import os
 import re
 import sqlite3
+import struct
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -1642,6 +1643,58 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertTrue(points)
         totals = {key: sum(int(point[key] or 0) for point in points) for key in ("inbound", "outbound")}
         self.assertEqual(totals, {"inbound": 40, "outbound": 10})
+
+
+    def test_icmp_probe_measures_the_echo_reply(self):
+        from monitoring import _icmp_checksum, probe_icmp
+
+        payload = b"nfp-latency"
+        header = struct.pack("!BBHHH", 8, 0, 0, 4242, 1000)
+        checksum = _icmp_checksum(header + payload)
+        self.assertEqual(_icmp_checksum(struct.pack("!BBHHH", 8, 0, checksum, 4242, 1000) + payload), 0)
+
+        class FakeSocket:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def settimeout(self, _):
+                pass
+
+            def sendto(self, data, address):
+                self.sent = (data, address)
+
+            def recvfrom(self, _):
+                icmp = struct.pack("!BBHHH", 0, 0, 0, os.getpid() & 0xFFFF, 1000) + payload
+                return bytes([0x45, 0, 0, 0]) + bytes(16) + icmp, ("203.0.113.9", 0)
+
+        with patch("monitoring.socket.socket", return_value=FakeSocket()), patch(
+            "monitoring.time.monotonic", side_effect=[1.0, 1.0, 1.0, 1.010]
+        ):
+            result = probe_icmp("203.0.113.9")
+        self.assertEqual(result, {"reachable": True, "latency_ms": 10.0})
+
+    def test_icmp_probe_reports_unreachable_without_a_raw_socket(self):
+        from monitoring import probe_icmp
+
+        with patch("monitoring.socket.socket", side_effect=OSError("raw socket denied")):
+            self.assertEqual(probe_icmp("203.0.113.9"), {"reachable": False, "latency_ms": None})
+
+    def test_sidebar_marks_the_current_page(self):
+        admin = self.web.test_client()
+        self.login(admin, "admin", "PreviewOnly!2026")
+        dashboard = admin.get("/").get_data(as_text=True)
+        self.assertEqual(dashboard.count('class="nav-link active"'), 1)
+        self.assertRegex(dashboard, r'class="nav-link active"[^>]*href="/"')
+        bandwidth = admin.get("/analytics/bandwidth").get_data(as_text=True)
+        self.assertEqual(bandwidth.count('class="nav-link active"'), 1)
+        self.assertRegex(bandwidth, r'class="nav-link active"[^>]*href="/analytics/bandwidth"')
+        traffic = admin.get("/analytics/traffic").get_data(as_text=True)
+        self.assertRegex(traffic, r'class="nav-link active"[^>]*href="/analytics/traffic"')
+        users_page = admin.get("/users").get_data(as_text=True)
+        self.assertRegex(users_page, r'class="nav-link active"[^>]*href="/users"')
 
 
 if __name__ == "__main__":
