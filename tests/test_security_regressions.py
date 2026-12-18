@@ -1645,42 +1645,51 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertEqual(totals, {"inbound": 40, "outbound": 10})
 
 
-    def test_icmp_probe_measures_the_echo_reply(self):
-        from monitoring import _icmp_checksum, probe_icmp
+    def test_tcp_probe_measures_the_connect_time_to_the_target_port(self):
+        from monitoring import probe_tcp
 
-        payload = b"nfp-latency"
-        header = struct.pack("!BBHHH", 8, 0, 0, 4242, 1000)
-        checksum = _icmp_checksum(header + payload)
-        self.assertEqual(_icmp_checksum(struct.pack("!BBHHH", 8, 0, checksum, 4242, 1000) + payload), 0)
-
-        class FakeSocket:
+        class FakeConnection:
             def __enter__(self):
                 return self
 
             def __exit__(self, *exc):
                 return False
 
-            def settimeout(self, _):
-                pass
-
-            def sendto(self, data, address):
-                self.sent = (data, address)
-
-            def recvfrom(self, _):
-                icmp = struct.pack("!BBHHH", 0, 0, 0, os.getpid() & 0xFFFF, 1000) + payload
-                return bytes([0x45, 0, 0, 0]) + bytes(16) + icmp, ("203.0.113.9", 0)
-
-        with patch("monitoring.socket.socket", return_value=FakeSocket()), patch(
-            "monitoring.time.monotonic", side_effect=[1.0, 1.0, 1.0, 1.010]
+        with patch("monitoring.socket.create_connection", return_value=FakeConnection()) as create, patch(
+            "monitoring.time.monotonic", side_effect=[1.0, 1.012]
         ):
-            result = probe_icmp("203.0.113.9")
-        self.assertEqual(result, {"reachable": True, "latency_ms": 10.0})
+            result = probe_tcp("203.0.113.9", 443)
+        create.assert_called_once_with(("203.0.113.9", 443), timeout=1.5)
+        self.assertEqual(result, {"reachable": True, "latency_ms": 12.0})
 
-    def test_icmp_probe_reports_unreachable_without_a_raw_socket(self):
-        from monitoring import probe_icmp
+    def test_tcp_probe_reports_unreachable_when_connect_fails(self):
+        from monitoring import probe_tcp
 
-        with patch("monitoring.socket.socket", side_effect=OSError("raw socket denied")):
-            self.assertEqual(probe_icmp("203.0.113.9"), {"reachable": False, "latency_ms": None})
+        with patch("monitoring.socket.create_connection", side_effect=OSError("connection refused")):
+            self.assertEqual(probe_tcp("203.0.113.9", 443), {"reachable": False, "latency_ms": None})
+
+    def test_rules_table_merges_bandwidth_and_connections_into_a_usage_block(self):
+        admin = self.web.test_client()
+        self.login(admin, "admin", "PreviewOnly!2026")
+        connection = sqlite3.connect(self.web.config["DATABASE"])
+        try:
+            admin_id = connection.execute("SELECT id FROM users WHERE username='admin'").fetchone()[0]
+            connection.execute(
+                """INSERT INTO forward_rules
+                   (listen_port, destination_ip, destination_port, owner_id, paused_reason, created_at)
+                   VALUES (10241, '203.0.113.10', 443, ?, '', '2026-01-01 00:00:00 UTC')""",
+                (admin_id,),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+        html = admin.get("/").get_data(as_text=True)
+        self.assertIn("usage-block", html)
+        self.assertIn("usage-total-value", html)
+        self.assertIn("usage-pill", html)
+        self.assertIn("target-caret", html)
+        self.assertIn("实时带宽 / 连接", html)
+        self.assertNotIn("实时带宽（下行 / 上行）", html)
 
     def test_sidebar_marks_the_current_page(self):
         admin = self.web.test_client()

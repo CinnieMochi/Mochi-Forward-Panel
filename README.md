@@ -17,7 +17,7 @@
 
 ```bash
 # 1. 下载安装器
-curl -fsSL https://raw.githubusercontent.com/CinnieMochi/Mochi-Forward-Panel/v1.5.0/install.sh -o /tmp/nfp-install.sh
+curl -fsSL https://raw.githubusercontent.com/CinnieMochi/Mochi-Forward-Panel/v1.5.1/install.sh -o /tmp/nfp-install.sh
 
 # 2. 先审阅，再执行（不要 curl | bash）
 less /tmp/nfp-install.sh
@@ -67,7 +67,7 @@ sudo bash /tmp/nfp-install.sh --uninstall --keep-rules --yes   # 保留 nftables
 适合脚本化或重复部署。密码只通过环境变量传入，不会进 shell 历史：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/CinnieMochi/Mochi-Forward-Panel/v1.5.0/install.sh -o /tmp/nfp-install.sh
+curl -fsSL https://raw.githubusercontent.com/CinnieMochi/Mochi-Forward-Panel/v1.5.1/install.sh -o /tmp/nfp-install.sh
 sudo NFP_ADMIN_PASSWORD='至少12位的强密码' bash /tmp/nfp-install.sh \
   --non-interactive \
   --domain panel.example.com \
@@ -91,9 +91,9 @@ sudo NFP_ADMIN_PASSWORD='至少12位的强密码' bash /tmp/nfp-install.sh \
 重复执行安装器并填入**同一个域名**即可。升级会保留 `/var/lib/nft-forward-panel` 里的数据库和头像，并在覆盖前备份旧程序目录、环境文件、`/etc/nftables.conf` 和 `Caddyfile`。
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/CinnieMochi/Mochi-Forward-Panel/v1.5.0/install.sh -o /tmp/nfp-install.sh
+curl -fsSL https://raw.githubusercontent.com/CinnieMochi/Mochi-Forward-Panel/v1.5.1/install.sh -o /tmp/nfp-install.sh
 less /tmp/nfp-install.sh
-sudo bash /tmp/nfp-install.sh --version v1.5.0
+sudo bash /tmp/nfp-install.sh --version v1.5.1
 ```
 
 > 固定 `--version` 到明确的 Release 标签，不要跟着可变的 `main` 分支走。
@@ -274,7 +274,7 @@ flowchart LR
 | 线程 | 周期 | 职责 |
 | --- | --- | --- |
 | 策略对账 | 2 s | 结算流量 → 重算每条规则的暂停原因 → 仅在有变化时重建 nft 表 → 同步防火墙 → 写审计 |
-| 实时可观测 | 2 s | conntrack 连接快照 + 线程池 ICMP echo 延迟探测（raw socket，按目标 IP 探测），结果进内存缓存 |
+| 实时可观测 | 2 s | conntrack 连接快照 + 线程池 TCP 延迟探测（目标 IP + 目标端口握手），结果进内存缓存 |
 
 HTTP 请求只读缓存，不做任何 conntrack 调用或 socket 探测——这是面板能 2 秒刷一次还不卡住的原因。
 
@@ -312,8 +312,8 @@ flask --app app run --debug
 ## 发布流程
 
 ```bash
-git tag -a v1.5.0 -m "v1.5.0"
-git push origin v1.5.0
+git tag -a v1.5.1 -m "v1.5.1"
+git push origin v1.5.1
 ```
 
 推送 `v*` 标签会触发 [`.github/workflows/release.yml`](.github/workflows/release.yml)：跑完整测试 → `bash -n` 检查安装器 → 打包并生成 SHA-256 → **校验包内布局**（必需文件齐全、不含 `.git`/`.github`）→ 创建 GitHub Release 并附上两个资产。
@@ -355,6 +355,15 @@ sudo nfpctl status
 ---
 
 ## 版本
+
+### v1.5.1
+
+- 延迟探测改回 **TCP + 目标端口**：`monitoring.probe_tcp(destination_ip, destination_port, timeout=1.5)`（与 v1.5.0 之前一致）；v1.5.0 引入的 ICMP 探测已移除。
+- 「概览与规则」的转发规则表：
+  - **目标地址**列名称不变，样式改为参考图里的 `› ip:port`（前置 chevron + 等宽字体）。
+  - **实时带宽（下行 / 上行）**与**连接**两列合并为一列 **「实时带宽 / 连接」**，采用用量块样式：`总计 X/s`（下行 + 上行）、`上行 ↑ … 下行 ↓ …`、以及 `⚡ 实时连接 N` 药丸。实时速率仍每秒刷新，只是换了排版。
+  - 延迟、监听端口、备注、用户、限速、操作各列保持不变。
+- 测试：89 个用例（ICMP 两个用例替换为 TCP 探测用例，另新增表格结构与文案断言）。
 
 ### v1.5.0
 

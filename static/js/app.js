@@ -288,6 +288,8 @@
         const ruleRates = readLiveRates(rule);
         row.querySelector(".rx-rate").textContent = `下行 ↓ ${formatBytes(ruleRates.rx, "/s")}`;
         row.querySelector(".tx-rate").textContent = `上行 ↑ ${formatBytes(ruleRates.tx, "/s")}`;
+        const totalNode = row.querySelector(".usage-total-value");
+        if (totalNode) totalNode.textContent = formatBytes(ruleRates.rx + ruleRates.tx, "/s");
         row.querySelector(".connection-count").textContent = rule.connections;
       });
       const list = document.querySelector("[data-connection-list]");

@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import os
 import socket
 import sqlite3
-import struct
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
@@ -65,55 +63,15 @@ def reset_counter_baselines(
     )
 
 
-def _icmp_checksum(payload: bytes) -> int:
-    if len(payload) % 2:
-        payload += b"\0"
-    total = 0
-    for index in range(0, len(payload), 2):
-        total += (payload[index] << 8) + payload[index + 1]
-    while total >> 16:
-        total = (total & 0xFFFF) + (total >> 16)
-    return ~total & 0xFFFF
-
-
-def probe_icmp(address: str, timeout: float = 1.5) -> dict[str, Any]:
-    """Measure latency with one ICMP echo request (no TCP handshake).
-
-    The panel runs as root, so a raw ICMP socket is available.  Every target
-    is pinged by address only - the forwarding port plays no role, and a
-    UDP-only target no longer reports as unreachable just because no TCP
-    listener is present.
-    """
-    identifier = os.getpid() & 0xFFFF
-    sequence = int(time.monotonic() * 1000) & 0xFFFF
-    payload = b"nfp-latency"
-    header = struct.pack("!BBHHH", 8, 0, 0, identifier, sequence)
-    checksum = _icmp_checksum(header + payload)
-    packet = struct.pack("!BBHHH", 8, 0, checksum, identifier, sequence) + payload
+def probe_tcp(address: str, port: int, timeout: float = 1.5) -> dict[str, Any]:
+    """Measure latency with a TCP handshake against the target port."""
     started = time.monotonic()
     try:
-        with socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_ICMP) as sock:
-            sock.settimeout(timeout)
-            sock.sendto(packet, (address, 0))
-            deadline = started + timeout
-            while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    break
-                sock.settimeout(remaining)
-                data, sender = sock.recvfrom(1024)
-                if sender[0] != address or len(data) < 28:
-                    continue
-                offset = (data[0] & 0x0F) * 4
-                if len(data) < offset + 8:
-                    continue
-                icmp_type, _, _, reply_id, reply_seq = struct.unpack("!BBHHH", data[offset:offset + 8])
-                if icmp_type == 0 and reply_id == identifier and reply_seq == sequence:
-                    latency = round((time.monotonic() - started) * 1000, 1)
-                    return {"reachable": True, "latency_ms": latency}
+        with socket.create_connection((address, port), timeout=timeout):
+            latency = round((time.monotonic() - started) * 1000, 1)
+            return {"reachable": True, "latency_ms": latency}
     except OSError:
         return {"reachable": False, "latency_ms": None}
-    return {"reachable": False, "latency_ms": None}
 
 
 class TrafficMonitor:
