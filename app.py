@@ -73,7 +73,7 @@ _connection_cache: tuple[float, dict[str, object]] = (
 )
 _probe_cache: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
 
-PANEL_VERSION = "2.0.13"
+PANEL_VERSION = "2.0.14"
 UPDATE_REPO = os.environ.get("PANEL_UPDATE_REPO", "CinnieMochi/Mochi-Forward-Panel")
 UPDATE_ARCHIVE_NAME = "mochi-forward-panel.tar.gz"
 LATEST_RELEASE_TTL = 900.0
@@ -2347,7 +2347,6 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         total_rules = connection.execute("SELECT COUNT(*) FROM forward_rules").fetchone()[0]
         active_rules = connection.execute("SELECT COUNT(*) FROM forward_rules WHERE paused_reason = ''").fetchone()[0]
         total_in, total_out = connection.execute("SELECT COALESCE(SUM(inbound_bytes),0), COALESCE(SUM(outbound_bytes),0) FROM rule_totals").fetchone()
-        today_node = connection.execute("SELECT COALESCE(SUM(bytes),0) FROM node_rule_daily WHERE day = ?", (day,)).fetchone()[0]
         today_bucket = connection.execute("SELECT COALESCE(SUM(inbound_bytes + outbound_bytes),0) FROM traffic_buckets WHERE substr(bucket_at,1,10) = ?", (day,)).fetchone()[0]
         user_rows = []
         for u in users:
@@ -2355,11 +2354,11 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
             rc = connection.execute("SELECT COUNT(*) FROM forward_rules WHERE owner_id = ?", (uid,)).fetchone()[0]
             tot = connection.execute("SELECT COALESCE(SUM(inbound_bytes + outbound_bytes),0) FROM rule_totals WHERE owner_id = ?", (uid,)).fetchone()[0]
             conns = connection.execute("SELECT COALESCE(SUM(s.conn_tcp + s.conn_udp),0) FROM node_rule_stats s JOIN forward_rules r ON r.node_id = s.node_id AND r.listen_port = s.listen_port WHERE r.owner_id = ?", (uid,)).fetchone()[0]
-            tday = connection.execute("SELECT COALESCE(SUM(d.bytes),0) FROM node_rule_daily d JOIN forward_rules r ON r.node_id = d.node_id AND r.listen_port = d.listen_port WHERE r.owner_id = ? AND d.day = ?", (uid, day)).fetchone()[0]
+            tday = connection.execute("SELECT COALESCE(SUM(inbound_bytes + outbound_bytes),0) FROM traffic_buckets WHERE owner_id = ? AND substr(bucket_at,1,10) = ?", (uid, day)).fetchone()[0]
             usage = monthly_usage(connection, u)
             quota = int(u["monthly_quota_bytes"] or 0)
             user_rows.append({"username": u["username"], "identity_id": u["identity_id"], "role": u["role"], "active": int(u["active"]), "rules": int(rc), "max_rules": int(u["max_rules"] or 0), "total_label": human_bytes(int(tot)), "today_label": human_bytes(int(tday)), "usage_label": human_bytes(int(usage)), "quota_label": human_bytes(quota) if quota else "不限", "conns": int(conns), "expires_at": format_expiry(u["expires_at"]), "id": uid, "total_bytes": int(tot)})
-        summary = {"users": len(users), "users_active": sum(1 for u in users if int(u["active"])), "rules": int(total_rules), "rules_active": int(active_rules), "nodes": len(nodes), "nodes_online": online_nodes, "total_label": human_bytes(int(total_in) + int(total_out)), "today_label": human_bytes(int(today_node) + int(today_bucket)), "conns": sum(r["conns"] for r in user_rows)}
+        summary = {"users": len(users), "users_active": sum(1 for u in users if int(u["active"])), "rules": int(total_rules), "rules_active": int(active_rules), "nodes": len(nodes), "nodes_online": online_nodes, "total_label": human_bytes(int(total_in) + int(total_out)), "today_label": human_bytes(int(today_bucket)), "conns": sum(r["conns"] for r in user_rows)}
         trend_rows = connection.execute("SELECT substr(bucket_at,1,13) AS h, SUM(inbound_bytes + outbound_bytes) AS b FROM traffic_buckets WHERE bucket_at >= ? GROUP BY h ORDER BY h", ((now_dt - timedelta(hours=24)).strftime(UTC_TIME_FORMAT),)).fetchall()
         trend = [[str(r["h"])[-2:] + ":00", int(r["b"] or 0)] for r in trend_rows]
         share = [[r["username"], int(r["total_bytes"])] for r in user_rows]
@@ -2417,12 +2416,11 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         for u in users:
             uid = int(u["id"])
             conns = connection.execute("SELECT COALESCE(SUM(s.conn_tcp + s.conn_udp),0) FROM node_rule_stats s JOIN forward_rules r ON r.node_id = s.node_id AND r.listen_port = s.listen_port WHERE r.owner_id = ?", (uid,)).fetchone()[0]
-            tday = connection.execute("SELECT COALESCE(SUM(d.bytes),0) FROM node_rule_daily d JOIN forward_rules r ON r.node_id = d.node_id AND r.listen_port = d.listen_port WHERE r.owner_id = ? AND d.day = ?", (uid, day)).fetchone()[0]
+            tday = connection.execute("SELECT COALESCE(SUM(inbound_bytes + outbound_bytes),0) FROM traffic_buckets WHERE owner_id = ? AND substr(bucket_at,1,10) = ?", (uid, day)).fetchone()[0]
             usage = monthly_usage(connection, u)
             _rc = connection.execute("SELECT COUNT(*) FROM forward_rules WHERE owner_id = ?", (uid,)).fetchone()[0]
             out[str(uid)] = {"conns": int(conns), "today": human_bytes(int(tday)), "usage": human_bytes(int(usage)), "rules": int(_rc), "max_rules": int(u["max_rules"] or 0)}
             conns_total += int(conns)
-        today_node = connection.execute("SELECT COALESCE(SUM(bytes),0) FROM node_rule_daily WHERE day = ?", (day,)).fetchone()[0]
         today_bucket = connection.execute("SELECT COALESCE(SUM(inbound_bytes + outbound_bytes),0) FROM traffic_buckets WHERE substr(bucket_at,1,10) = ?", (day,)).fetchone()[0]
         total = connection.execute("SELECT COALESCE(SUM(inbound_bytes + outbound_bytes),0) FROM rule_totals").fetchone()[0]
         try:
@@ -2445,7 +2443,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         _sr = connection.execute("SELECT COUNT(*) AS n, COALESCE(SUM(CASE WHEN paused_reason = '' THEN 1 ELSE 0 END),0) AS a FROM forward_rules").fetchone()
         _sn = int(connection.execute("SELECT COUNT(*) FROM nodes").fetchone()[0] or 0)
         _sn_on = sum(1 for _v in nodes_out.values() if _v.get("online"))
-        return jsonify({"users": out, "nodes": nodes_out, "summary": {"users": int(_su["n"] or 0), "users_active": int(_su["a"] or 0), "rules": int(_sr["n"] or 0), "rules_active": int(_sr["a"] or 0), "nodes": _sn, "nodes_online": _sn_on, "conns": conns_total, "today": human_bytes(int(today_node) + int(today_bucket)), "total": human_bytes(int(total)), "rx": human_bytes(int(_rx)) + "/s", "tx": human_bytes(int(_tx)) + "/s", "tcp": int(connection.execute("SELECT COALESCE(SUM(conn_tcp),0) FROM node_rule_stats").fetchone()[0] or 0), "udp": int(connection.execute("SELECT COALESCE(SUM(conn_udp),0) FROM node_rule_stats").fetchone()[0] or 0)}, "ts": now()})
+        return jsonify({"users": out, "nodes": nodes_out, "summary": {"users": int(_su["n"] or 0), "users_active": int(_su["a"] or 0), "rules": int(_sr["n"] or 0), "rules_active": int(_sr["a"] or 0), "nodes": _sn, "nodes_online": _sn_on, "conns": conns_total, "today": human_bytes(int(today_bucket)), "total": human_bytes(int(total)), "rx": human_bytes(int(_rx)) + "/s", "tx": human_bytes(int(_tx)) + "/s", "tcp": int(connection.execute("SELECT COALESCE(SUM(conn_tcp),0) FROM node_rule_stats").fetchone()[0] or 0), "udp": int(connection.execute("SELECT COALESCE(SUM(conn_udp),0) FROM node_rule_stats").fetchone()[0] or 0)}, "ts": now()})
 
     @app.get("/admin/rules")
     @admin_required
@@ -3830,10 +3828,6 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
                     agent_tcp += int(st["conn_tcp"]); agent_udp += int(st["conn_udp"])
                     agent_rx += float(st["in_bps"]); agent_tx += float(st["out_bps"])
             day = datetime.now(timezone.utc).astimezone(PANEL_TIMEZONE).strftime("%Y-%m-%d")
-            for r in own_rows:
-                drow = connection.execute("SELECT bytes FROM node_rule_daily WHERE node_id=? AND listen_port=? AND day=?", (int(r["node_id"]), int(r["listen_port"]), day)).fetchone()
-                if drow:
-                    today_total += int(drow["bytes"])
             if _scope_all:
                 brow = connection.execute("SELECT SUM(t.inbound_bytes + t.outbound_bytes) AS s FROM traffic_buckets t WHERE substr(t.bucket_at,1,10)=?", (day,)).fetchone()
             else:
