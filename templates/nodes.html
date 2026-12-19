@@ -3,8 +3,8 @@
 {% block content %}
 {% set is_admin = user.role == 'admin' %}
 {% set online_agents = nodes|selectattr('state', 'equalto', 'online')|list|length %}
-{% set total = nodes|length + (1 if is_admin else 0) %}
-{% set online = online_agents + (1 if is_admin else 0) %}
+{% set total = nodes|length %}
+{% set online = online_agents %}
 {% set min_mult = (nodes|map(attribute='multiplier')|min) if nodes else 1 %}
 {% set sum_conn = nodes|sum(attribute='conn_tcp') + nodes|sum(attribute='conn_udp') %}
 {% set sum_tp = nodes|sum(attribute='throughput') %}
@@ -16,7 +16,7 @@
     </div>
     <div class="avail-head__right">
       <span class="live-chip"><span class="live-chip__dot"></span> 实时</span>
-      <div class="avail-summary"><span class="dot dot--on"></span><span class="avail-summary__num">{{ online }}</span><span class="avail-summary__sep">/</span><span>{{ total }} 在线</span></div>
+      <div class="avail-summary"><span class="dot dot--on"></span><span class="avail-summary__num" data-avail-online>{{ online }}</span><span class="avail-summary__sep">/</span><span><span data-avail-total>{{ total }}</span> 在线</span></div>
       <a class="button secondary avail-refresh" href="{{ url_for('nodes_page') }}"><svg viewBox="0 0 48 48" width="14" height="14" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M38.8 18A16 16 0 1 0 40 24M40 8v10H30"/></svg> 刷新</a>
     </div>
   </header>

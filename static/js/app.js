@@ -928,12 +928,13 @@
       const res = await fetch(root.dataset.nodesLiveUrl, { headers: { Accept: "application/json" } });
       if (!res.ok) return;
       const data = await res.json();
-      let totalTp = 0, totalConn = 0;
+      let totalTp = 0, totalConn = 0, onlineLive = 0;
       Object.keys(data.nodes || {}).forEach((id) => {
         const n = data.nodes[id];
         const card = root.querySelector('[data-node-id="' + id + '"]');
         totalTp += Number(n.throughput) || 0;
         totalConn += Number(n.conn) || 0;
+        if (n.online === true) onlineLive += 1;
         if (card) {
           const q = (k) => card.querySelector('[data-nf="' + k + '"]');
           set(q("conn"), String(n.conn));
@@ -954,6 +955,8 @@
       const sum = (k) => root.querySelector('[data-nsum="' + k + '"]');
       set(sum("throughput"), fmtB(totalTp) + "/s");
       set(sum("conn"), String(totalConn));
+      const _on = root.querySelector("[data-avail-online]"); if (_on) _on.textContent = String(onlineLive);
+      const _to = root.querySelector("[data-avail-total]"); if (_to) _to.textContent = String(root.querySelectorAll("[data-node-id]").length);
     } catch (e) {} finally { busy = false; }
   }
   refresh();
