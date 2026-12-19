@@ -73,7 +73,7 @@ _connection_cache: tuple[float, dict[str, object]] = (
 )
 _probe_cache: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
 
-PANEL_VERSION = "2.0.10"
+PANEL_VERSION = "2.0.12"
 UPDATE_REPO = os.environ.get("PANEL_UPDATE_REPO", "CinnieMochi/Mochi-Forward-Panel")
 UPDATE_ARCHIVE_NAME = "mochi-forward-panel.tar.gz"
 LATEST_RELEASE_TTL = 900.0
@@ -2948,6 +2948,19 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
                 else:
                     connection.execute("INSERT INTO rule_totals(listen_port, owner_id, inbound_bytes, outbound_bytes, updated_at) VALUES (?,?,?,?,?)", (port, owner_id, bill_in, bill_out, ts))
                 connection.execute("INSERT INTO node_rule_daily(node_id, listen_port, day, bytes) VALUES (?,?,?,?) ON CONFLICT(node_id, listen_port, day) DO UPDATE SET bytes = bytes + excluded.bytes", (node_id, port, day, int(round((d_out + d_in) * multiplier))))
+                if bill_in or bill_out:
+                    _bucket = now_dt.replace(minute=(now_dt.minute // 5) * 5, second=0, microsecond=0).strftime(UTC_TIME_FORMAT)
+                    connection.execute(
+                        """INSERT INTO traffic_buckets
+                           (rule_id, owner_id, bucket_at, inbound_bytes, outbound_bytes, rx_bytes, tx_bytes)
+                           VALUES (?, ?, ?, ?, ?, ?, ?)
+                           ON CONFLICT(rule_id, owner_id, bucket_at) DO UPDATE SET
+                           inbound_bytes=inbound_bytes+excluded.inbound_bytes,
+                           outbound_bytes=outbound_bytes+excluded.outbound_bytes,
+                           rx_bytes=rx_bytes+excluded.rx_bytes,
+                           tx_bytes=tx_bytes+excluded.tx_bytes""",
+                        (int(rule["id"]), owner_id, _bucket, bill_in, bill_out, bill_in, bill_out),
+                    )
         connection.commit()
         return jsonify({"ok": True, "ts": ts})
 
