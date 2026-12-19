@@ -73,7 +73,7 @@ _connection_cache: tuple[float, dict[str, object]] = (
 )
 _probe_cache: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
 
-PANEL_VERSION = "2.0.18"
+PANEL_VERSION = "2.0.19"
 UPDATE_REPO = os.environ.get("PANEL_UPDATE_REPO", "CinnieMochi/Mochi-Forward-Panel")
 UPDATE_ARCHIVE_NAME = "mochi-forward-panel.tar.gz"
 LATEST_RELEASE_TTL = 900.0
@@ -117,6 +117,15 @@ class ApplyLock:
 
 def now() -> str:
     return datetime.now(timezone.utc).strftime(UTC_TIME_FORMAT)
+
+
+def local_day_utc_bounds(at: datetime | None = None) -> tuple[str, str]:
+    """UTC [start, end) bounds for the current calendar day in PANEL_TIMEZONE."""
+    current = (at or datetime.now(timezone.utc)).astimezone(PANEL_TIMEZONE)
+    start_local = current.replace(hour=0, minute=0, second=0, microsecond=0)
+    start_utc = start_local.astimezone(timezone.utc).strftime(UTC_TIME_FORMAT)
+    end_utc = (start_local + timedelta(days=1)).astimezone(timezone.utc).strftime(UTC_TIME_FORMAT)
+    return start_utc, end_utc
 
 
 def parse_utc(value: str | None) -> datetime | None:
@@ -2338,6 +2347,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         connection = get_db()
         now_dt = datetime.now(timezone.utc)
         day = now_dt.astimezone(PANEL_TIMEZONE).strftime("%Y-%m-%d")
+        _today_start, _today_end = local_day_utc_bounds(now_dt)
         users = connection.execute("SELECT * FROM users ORDER BY id").fetchall()
         nodes = connection.execute("SELECT * FROM nodes ORDER BY id").fetchall()
         node_rows = []
@@ -2356,14 +2366,14 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         total_rules = connection.execute("SELECT COUNT(*) FROM forward_rules").fetchone()[0]
         active_rules = connection.execute("SELECT COUNT(*) FROM forward_rules WHERE paused_reason = ''").fetchone()[0]
         total_in, total_out = connection.execute("SELECT COALESCE(SUM(inbound_bytes),0), COALESCE(SUM(outbound_bytes),0) FROM rule_totals").fetchone()
-        today_bucket = connection.execute("SELECT COALESCE(SUM(inbound_bytes + outbound_bytes),0) FROM traffic_buckets WHERE substr(bucket_at,1,10) = ?", (day,)).fetchone()[0]
+        today_bucket = connection.execute("SELECT COALESCE(SUM(inbound_bytes + outbound_bytes),0) FROM traffic_buckets WHERE bucket_at >= ? AND bucket_at < ?", (_today_start, _today_end)).fetchone()[0]
         user_rows = []
         for u in users:
             uid = int(u["id"])
             rc = connection.execute("SELECT COUNT(*) FROM forward_rules WHERE owner_id = ?", (uid,)).fetchone()[0]
             tot = connection.execute("SELECT COALESCE(SUM(inbound_bytes + outbound_bytes),0) FROM rule_totals WHERE owner_id = ?", (uid,)).fetchone()[0]
             conns = connection.execute("SELECT COALESCE(SUM(s.conn_tcp + s.conn_udp),0) FROM node_rule_stats s JOIN forward_rules r ON r.node_id = s.node_id AND r.listen_port = s.listen_port WHERE r.owner_id = ?", (uid,)).fetchone()[0]
-            tday = connection.execute("SELECT COALESCE(SUM(inbound_bytes + outbound_bytes),0) FROM traffic_buckets WHERE owner_id = ? AND substr(bucket_at,1,10) = ?", (uid, day)).fetchone()[0]
+            tday = connection.execute("SELECT COALESCE(SUM(inbound_bytes + outbound_bytes),0) FROM traffic_buckets WHERE owner_id = ? AND bucket_at >= ? AND bucket_at < ?", (uid, _today_start, _today_end)).fetchone()[0]
             usage = monthly_usage(connection, u)
             quota = int(u["monthly_quota_bytes"] or 0)
             user_rows.append({"username": u["username"], "identity_id": u["identity_id"], "role": u["role"], "active": int(u["active"]), "rules": int(rc), "max_rules": int(u["max_rules"] or 0), "total_label": human_bytes(int(tot)), "today_label": human_bytes(int(tday)), "usage_label": human_bytes(int(usage)), "quota_label": human_bytes(quota) if quota else "不限", "conns": int(conns), "expires_at": format_expiry(u["expires_at"]), "id": uid, "total_bytes": int(tot)})
@@ -2419,18 +2429,19 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         connection = get_db()
         now_dt = datetime.now(timezone.utc)
         day = now_dt.astimezone(PANEL_TIMEZONE).strftime("%Y-%m-%d")
+        _today_start, _today_end = local_day_utc_bounds(now_dt)
         users = connection.execute("SELECT * FROM users ORDER BY id").fetchall()
         out = {}
         conns_total = 0
         for u in users:
             uid = int(u["id"])
             conns = connection.execute("SELECT COALESCE(SUM(s.conn_tcp + s.conn_udp),0) FROM node_rule_stats s JOIN forward_rules r ON r.node_id = s.node_id AND r.listen_port = s.listen_port WHERE r.owner_id = ?", (uid,)).fetchone()[0]
-            tday = connection.execute("SELECT COALESCE(SUM(inbound_bytes + outbound_bytes),0) FROM traffic_buckets WHERE owner_id = ? AND substr(bucket_at,1,10) = ?", (uid, day)).fetchone()[0]
+            tday = connection.execute("SELECT COALESCE(SUM(inbound_bytes + outbound_bytes),0) FROM traffic_buckets WHERE owner_id = ? AND bucket_at >= ? AND bucket_at < ?", (uid, _today_start, _today_end)).fetchone()[0]
             usage = monthly_usage(connection, u)
             _rc = connection.execute("SELECT COUNT(*) FROM forward_rules WHERE owner_id = ?", (uid,)).fetchone()[0]
             out[str(uid)] = {"conns": int(conns), "today": human_bytes(int(tday)), "usage": human_bytes(int(usage)), "rules": int(_rc), "max_rules": int(u["max_rules"] or 0)}
             conns_total += int(conns)
-        today_bucket = connection.execute("SELECT COALESCE(SUM(inbound_bytes + outbound_bytes),0) FROM traffic_buckets WHERE substr(bucket_at,1,10) = ?", (day,)).fetchone()[0]
+        today_bucket = connection.execute("SELECT COALESCE(SUM(inbound_bytes + outbound_bytes),0) FROM traffic_buckets WHERE bucket_at >= ? AND bucket_at < ?", (_today_start, _today_end)).fetchone()[0]
         total = connection.execute("SELECT COALESCE(SUM(inbound_bytes + outbound_bytes),0) FROM rule_totals").fetchone()[0]
         try:
             _aux = connection.execute("SELECT COALESCE(SUM(in_bps),0), COALESCE(SUM(out_bps),0) FROM node_rule_stats").fetchone()
@@ -2912,6 +2923,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         connection.execute("UPDATE nodes SET metrics = ? WHERE id = ?", (json.dumps(clean_system), node_id))
         rules_by_port = {int(r["listen_port"]): r for r in connection.execute("SELECT * FROM forward_rules WHERE node_id = ?", (node_id,)).fetchall()}
         day = now_dt.astimezone(PANEL_TIMEZONE).strftime("%Y-%m-%d")
+        _today_start, _today_end = local_day_utc_bounds(now_dt)
         incoming = payload.get("rules") if isinstance(payload.get("rules"), dict) else {}
         for port_text, item in incoming.items():
             try:
@@ -3837,10 +3849,11 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
                     agent_tcp += int(st["conn_tcp"]); agent_udp += int(st["conn_udp"])
                     agent_rx += float(st["in_bps"]); agent_tx += float(st["out_bps"])
             day = datetime.now(timezone.utc).astimezone(PANEL_TIMEZONE).strftime("%Y-%m-%d")
+            _today_start, _today_end = local_day_utc_bounds()
             if _scope_all:
-                brow = connection.execute("SELECT SUM(t.inbound_bytes + t.outbound_bytes) AS s FROM traffic_buckets t WHERE substr(t.bucket_at,1,10)=?", (day,)).fetchone()
+                brow = connection.execute("SELECT SUM(t.inbound_bytes + t.outbound_bytes) AS s FROM traffic_buckets t WHERE t.bucket_at >= ? AND t.bucket_at < ?", (_today_start, _today_end)).fetchone()
             else:
-                brow = connection.execute("SELECT SUM(t.inbound_bytes + t.outbound_bytes) AS s FROM traffic_buckets t WHERE t.owner_id=? AND substr(t.bucket_at,1,10)=?", (user["id"], day)).fetchone()
+                brow = connection.execute("SELECT SUM(t.inbound_bytes + t.outbound_bytes) AS s FROM traffic_buckets t WHERE t.owner_id=? AND t.bucket_at >= ? AND t.bucket_at < ?", (user["id"], _today_start, _today_end)).fetchone()
             if brow and brow["s"]:
                 today_total += int(brow["s"])
         except Exception:

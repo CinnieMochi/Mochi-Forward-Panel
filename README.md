@@ -1,6 +1,6 @@
 # Mochi Forward Panel
 
-> 基于 nftables 的端口转发管理面板（**v2.0.18**）—— 多节点 Agent、WebSocket 长连接、实时流量/连接/延迟监控、全站管理与审计。
+> 基于 nftables 的端口转发管理面板（**v2.0.19**）—— 多节点 Agent、WebSocket 长连接、实时流量/连接/延迟监控、全站管理与审计。
 
 ## 一键安装
 
@@ -116,6 +116,7 @@ requirements.txt
 
 ## 版本记录
 
+- **v2.0.19**：修复「今日流量」跨时区算错的问题——traffic_buckets 的 bucket_at 为 UTC 时间，今日统计改为按面板时区（UTC+8）的当地日界换算成 UTC [start, end) 范围查询，避免 00:00–08:00 显示为 0
 - **v2.0.18**：节点管理接入面板标题「一条命令接入」改为「一键安装Agent」（弹窗提交按钮改为「生成一键安装命令」）
 - **v2.0.17**：修复节点整机重启后规则未恢复的 Bug——Agent apply_desired 发现 state.json 记录的 applied sha 相同但内核 nft 表不存在时强制重新应用规则（重启后自动恢复转发）
 - **v2.0.16**：面板机进程改名——gunicorn 主/worker 进程 comm 设为 mochi-forward-p（内核 comm 上限 15 字节，完整名 mochi-forward-panel 通过 setproctitle 显示在 top -c / ps aux），ws_agent 进程设为 mochi-forward-ws；不影响连接与功能
