@@ -73,7 +73,7 @@ _connection_cache: tuple[float, dict[str, object]] = (
 )
 _probe_cache: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
 
-PANEL_VERSION = "2.0.15"
+PANEL_VERSION = "2.0.17"
 UPDATE_REPO = os.environ.get("PANEL_UPDATE_REPO", "CinnieMochi/Mochi-Forward-Panel")
 UPDATE_ARCHIVE_NAME = "mochi-forward-panel.tar.gz"
 LATEST_RELEASE_TTL = 900.0
@@ -1686,7 +1686,9 @@ def apply_desired(payload):
     digest = payload.get("nft_sha256") or hashlib.sha256(script.encode()).hexdigest()
     state = _load_state()
     if state.get("applied") == digest:
-        return "unchanged"
+        # After a node reboot the saved state survives but the kernel table is gone; re-apply in that case.
+        if _nft(["list", "table", "ip", TABLE]).returncode == 0:
+            return "unchanged"
     lines = script.splitlines()
     head = []
     if lines and lines[0].startswith("#!"):

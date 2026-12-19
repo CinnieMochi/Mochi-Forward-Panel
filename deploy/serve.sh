@@ -9,6 +9,7 @@ set -Eeuo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 exec "$ROOT/.venv/bin/gunicorn" \
+    --config "$ROOT/deploy/gunicorn.conf.py" \
     --workers "${PANEL_WORKERS:-1}" \
     --threads "${PANEL_THREADS:-8}" \
     --bind "${PANEL_BIND:-127.0.0.1:8108}" \

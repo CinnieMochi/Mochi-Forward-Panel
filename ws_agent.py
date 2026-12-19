@@ -2,6 +2,18 @@
 """WebSocket bridge for mochi-agent: one long-lived connection to the node, backed by the local panel HTTP API."""
 import asyncio, hashlib, json, os, sqlite3, urllib.request
 import websockets
+try:
+    import ctypes as _ctypes
+    _libc = _ctypes.CDLL(None)
+    _libc.prctl.argtypes = [_ctypes.c_int, _ctypes.c_char_p, _ctypes.c_ulong, _ctypes.c_ulong, _ctypes.c_ulong]
+    _libc.prctl(15, b"mochi-forward-ws", 0, 0, 0)  # PR_SET_NAME: top/ps comm
+except Exception:
+    pass
+try:
+    import setproctitle as _spt
+    _spt.setproctitle("mochi-forward-ws")  # full command line title when setproctitle is installed
+except Exception:
+    pass
 
 PANEL = os.environ.get("NFP_INTERNAL_PANEL", "http://127.0.0.1:8108").rstrip("/")
 DB = os.path.join(os.environ.get("PANEL_DATA_DIR", "/var/lib/mochi-forward-panel"), "panel.db")

@@ -8,3 +8,4 @@ MarkupSafe==3.0.3
 packaging==26.2
 tzdata==2026.6
 Werkzeug==3.1.8
+setproctitle>=1.3
