@@ -73,7 +73,7 @@ _connection_cache: tuple[float, dict[str, object]] = (
 )
 _probe_cache: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
 
-PANEL_VERSION = "2.0.7"
+PANEL_VERSION = "2.0.8"
 UPDATE_REPO = os.environ.get("PANEL_UPDATE_REPO", "CinnieMochi/Mochi-Forward-Panel")
 UPDATE_ARCHIVE_NAME = "mochi-forward-panel.tar.gz"
 LATEST_RELEASE_TTL = 900.0
@@ -1931,14 +1931,22 @@ async def run_ws():
                                 pass
                 rt = asyncio.create_task(receiver())
                 tick = 0
+                try:
+                    await ws.send(json.dumps({"type": "heartbeat", "data": build_heartbeat()}))
+                except Exception:
+                    pass
                 while not rt.done():
-                    if payload is None:
-                        await asyncio.sleep(0.2)
-                        continue
                     if tick % 10 == 0:
-                        await ws.send(json.dumps({"type": "heartbeat", "data": build_heartbeat()}))
-                    body = await asyncio.to_thread(build_report, payload, _address())
-                    await ws.send(json.dumps({"type": "report", "data": body}))
+                        try:
+                            await ws.send(json.dumps({"type": "heartbeat", "data": build_heartbeat()}))
+                        except Exception:
+                            break
+                    if payload is not None:
+                        try:
+                            body = await asyncio.to_thread(build_report, payload, _address())
+                            await ws.send(json.dumps({"type": "report", "data": body}))
+                        except Exception:
+                            break
                     tick += 1
                     await asyncio.sleep(1)
         except Exception as exc:
