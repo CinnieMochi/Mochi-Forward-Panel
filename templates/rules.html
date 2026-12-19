@@ -1,0 +1,45 @@
+{% extends 'base.html' %}
+{% from '_icons.html' import icon %}
+{% block title %}转发规则 · Mochi Forward{% endblock %}{% block page_name %}转发规则{% endblock %}
+{% block content %}
+{% set total_rules = rules|length %}
+{% set max_rules = user.max_rules or 0 %}
+{% set rule_pct = ((total_rules * 100 / max_rules)|round(1)) if max_rules else 0 %}
+<section class="page-heading rules-heading">
+  <div class="rules-heading__title">
+    <div class="rules-heading__icon ak-head__icon">{{ icon('rules') }}</div>
+    <div><h1>转发规则</h1><p class="muted">配置入口节点与转发目标，保存后立即生效</p></div>
+  </div>
+  <div class="rules-heading__right">
+    <div class="rq-mini">
+      <div class="rq-mini__ico"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"><path d="M10 12h28M10 22h28M10 32h28M10 42h20"/></svg></div>
+      <div class="rq-mini__main">
+        <div class="rq-mini__num"><strong data-metric="rule-count">{{ total_rules }}</strong><span>/ {{ max_rules if max_rules else '不限' }}</span></div>
+        <progress class="bar" max="100" value="{{ rule_pct }}"></progress>
+        <small>规则用量</small>
+      </div>
+    </div>
+    {% if nodes_map %}<button class="button primary" type="button" data-dialog-open="rule-dialog">＋ 新建规则</button>{% else %}<button class="button primary" type="button" disabled title="管理员尚未给你的账户分配节点端口，暂无法新建规则">＋ 新建规则</button>{% endif %}
+  </div>
+</section>
+{% if not nodes_map %}<div class="rules-plan-strip rules-plan-strip--warn"><div class="rps-left"><strong>暂无可用入口节点</strong><span>管理员尚未给你的账户分配节点端口，没有可选择的入口节点，暂时无法新建规则。请联系管理员在「节点管理 → 分配用户」中分配端口段。</span></div></div>{% endif %}
+<div class="rules-plan-strip">
+  <div class="rps-left">
+    <span class="rps-tag"><svg viewBox="0 0 48 48" width="14" height="14" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M27 4L10 27h11l-2 17 18-24H27z"/></svg>当前周期生效</span>
+    <span class="rps-item">限速 <b>{% if user.default_inbound_mbps %}{{ user.default_inbound_mbps }} Mbps{% else %}不限{% endif %}</b></span>
+    <span class="rps-item">连接数 <b>{% if user.max_connections %}{{ user.max_connections }} 连接{% else %}不限{% endif %}</b></span>
+  </div>
+  <div class="rps-right">限速与连接数对该账户下所有规则统一生效</div>
+</div>
+<div data-overview-url="{{ url_for('overview_api') }}">
+  <section class="panel rules-panel">{% include '_rules_table.html' %}</section>
+  <div class="rules-pager">
+    <span class="rp-total">共 {{ total_rules }} 条</span>
+    <button class="rp-btn" type="button" disabled aria-label="上一页">‹</button>
+    <span class="rp-page">1</span>
+    <button class="rp-btn" type="button" disabled aria-label="下一页">›</button>
+    <select class="rp-size" aria-label="每页条数"><option>10 条/页</option><option>30 条/页</option><option>50 条/页</option></select>
+  </div>
+</div>
+{% include '_dialogs.html' %}
+{% endblock %}

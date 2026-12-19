@@ -1,0 +1,175 @@
+{% extends 'base.html' %}
+{% from '_icons.html' import phead %}
+{% block title %}节点管理 · Mochi Forward{% endblock %}{% block page_name %}节点管理{% endblock %}
+{% block content %}
+{{ phead('chip', '节点管理', '添加节点后把一键命令粘贴到目标 VPS 的 root 终端执行；每个节点使用独立密钥，Agent 只出站连接面板。') }}
+<section class="panel mb16 access-panel">
+  <div class="access-head">
+    <div class="access-head__title"><span class="access-head__ico"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><circle cx="24" cy="24" r="18"/><path d="M6 24h36M24 6c6 5 9 11 9 18s-3 13-9 18c-6-5-9-11-9-18s3-13 9-18z"/></svg></span><h2>一条命令接入</h2></div>
+    <button class="access-settings" type="button" data-dialog-open="add-node-dialog"><svg viewBox="0 0 48 48" width="14" height="14" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"><circle cx="24" cy="24" r="7"/><path d="M24 4v7M24 37v7M4 24h7M37 24h7M10 10l5 5M33 33l5 5M38 10l-5 5M15 33l-5 5"/></svg> 接入设置</button>
+  </div>
+  <div class="access-os-row">
+    
+    <div class="access-meta"><span class="mode-pill"><i></i>主动模式</span>{% if new_command %}<span class="access-expiry exp-green" data-countdown="{{ new_command_expires_at or '' }}">有效期剩余 10:00</span>{% else %}<span class="access-expiry">授权 10 分钟有效</span>{% endif %}</div>
+  </div>
+  <div class="cmd-tabs" role="tablist">
+    <button class="cmd-tab active" type="button" data-cmd-tab="install">安装命令</button>
+    <button class="cmd-tab" type="button" data-cmd-tab="uninstall">卸载命令</button>
+  </div>
+  <div class="cmd-row" data-cmd-panel="install"{% if not new_command %} hidden{% endif %}>
+    <code class="cmd-box" data-copy-source id="install-cmd">{{ new_command or '' }}</code>
+    <button class="button primary cmd-copy" type="button" data-copy-target>复制</button>
+    {% if new_node_id %}<form method="post" action="{{ url_for('admin_node_delete', node_id=new_node_id) }}" class="cmd-revoke-form"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="confirm_delete" value="1"><button class="cmd-revoke" type="submit"><svg viewBox="0 0 48 48" width="13" height="13" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"><path d="M10 14h28M18 14V8h12v6M14 14l2 26h16l2-26M20 21v12M28 21v12"/></svg> 撤销安装授权</button></form>{% endif %}
+  </div>
+  <div class="cmd-row" data-cmd-panel="uninstall" hidden>
+    <code class="cmd-box" id="uninstall-cmd">curl -fsSL {{ request.url_root.rstrip('/') }}/agent/uninstall.sh | sudo bash</code>
+    <button class="button primary cmd-copy" type="button" data-copy="curl -fsSL {{ request.url_root.rstrip('/') }}/agent/uninstall.sh | sudo bash">复制</button>
+  </div>
+  {% if not new_command %}<p class="access-hint access-hint--warn">当前没有待使用的安装授权：点击右上角「接入设置」填写节点名称，即可生成该节点专属的安装命令（Token 只显示这一次）。</p>{% endif %}
+  <p class="access-hint access-hint--warn" data-expired-hint hidden>安装授权已过期（10 分钟有效），命令已失效，请点击右上角「接入设置」重新生成。</p>
+  <p class="access-hint">{% if new_command %}节点「{{ new_node_name }}」已创建，请立即复制命令到目标 VPS 的 root 终端执行。{% endif %}每个节点使用独立 Token（库中仅存 SHA-256 摘要），请勿复用或外泄；目标机只需出站访问面板。</p>
+  
+  <div class="access-status">
+    {% set pending_nodes = nodes|selectattr('state', 'equalto', 'pending')|list %}
+    {% if new_command or pending_nodes %}<span class="access-status__pill"><i></i>等待服务器连接…</span><p>通常在执行后 1 分钟内连上；连上后下方节点卡片会变为「在线」。</p>{% else %}<span class="access-status__pill access-status__pill--ok"><i></i>所有节点均已接入</span><p>当前没有等待接入的节点。</p>{% endif %}
+  </div>
+  
+<div class="access-foot access-foot--end"><span class="access-foot__note">请通过 SSH 登录目标机后粘贴上述命令执行</span></div>
+</section>
+<dialog id="add-node-dialog" class="confirm-dialog"><form method="post" action="{{ url_for('admin_nodes') }}" class="dialog-card">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <div class="panel-heading"><div><h2>接入设置 · 新建节点授权</h2><p>生成该节点专属的一键接入命令（Token 只显示一次）</p></div><button class="icon-button" type="button" data-dialog-close aria-label="关闭">×</button></div>
+  <div class="dialog-body form-inline-grid">
+    <label>节点名称<input name="name" maxlength="40" required placeholder="例如 香港入口-01"></label>
+    <label>地区/备注（可选）<input name="region" maxlength="60" placeholder="例如 HK · BGP"></label>
+  </div>
+  <div class="dialog-actions"><button class="button secondary" type="button" data-dialog-close>取消</button><button class="button primary" type="submit">生成一条命令接入</button></div>
+</form></dialog>
+<section class="node-grid node-grid--panel admin-node-grid" data-admin-nodes-url="{{ url_for('admin_nodes_live') }}">
+{% for n in nodes %}
+  {% set m = n.metrics|default({}) %}
+  <article class="node-card" data-node-id="{{ n.id }}">
+    <div class="node-card__top"><span class="node-card__hash">#{{ n.id }}</span><span class="status-chip {{ 'offline' if n.state == 'offline' else ('pending' if n.state == 'pending' else '') }}"><span class="dot"></span>{{ n.state_label }}</span></div>
+    <div class="node-card__main"><div class="node-card__name" title="{{ n.name }}"><span data-emoji>{{ n.name }}</span></div></div>
+    <div class="decision-grid">
+      <div class="decision-item decision-item--hl"><span>流量倍率</span><strong>×{{ n.multiplier|default(1) }}</strong></div>
+      <div class="decision-item"><span>可用端口</span><strong>{{ n.port_summary|default('未分配') }}</strong></div>
+      <div class="decision-item"><span>活跃连接</span><strong data-an="conn">{{ n.conn|default(0) }}</strong></div>
+    </div>
+    <div class="traffic-overview">
+      <div class="traffic-overview__row traffic-overview__row--up"><span class="traffic-overview__side">↑ 上行</span><strong data-an="up">{{ (n.rate_up|default(0))|bytes_label }}/s</strong><span class="traffic-overview__total" data-an="total">累计 {{ (n.total_bytes or 0)|bytes_label }}</span></div>
+      <div class="traffic-overview__row traffic-overview__row--down"><span class="traffic-overview__side">↓ 下行</span><strong data-an="down">{{ (n.rate_down|default(0))|bytes_label }}/s</strong><span class="traffic-overview__total" data-an="total">累计 {{ (n.total_bytes or 0)|bytes_label }}</span></div>
+    </div>
+    <div class="resource-section">
+      {% set cpu_v = m.cpu_pct|default(0)|float %}{% set cpu_c = 'pc-blue' if cpu_v <= 50 else ('pc-yellow' if cpu_v <= 80 else 'pc-red') %}
+      <div class="resource-item"><div class="resource-header"><span>CPU</span><span class="resource-value {{ cpu_c }}" data-an="cpu">{% if m.cpu_pct is defined %}{{ m.cpu_pct }}%{% else %}—{% endif %}</span></div><progress class="bar resource-progress {{ cpu_c }}" data-anprog="cpu" max="100" value="{{ m.cpu_pct|default(0) }}"></progress></div>
+      {% set mem_v = m.mem_pct|default(0)|float %}{% set mem_c = 'pc-blue' if mem_v <= 50 else ('pc-yellow' if mem_v <= 80 else 'pc-red') %}
+      <div class="resource-item"><div class="resource-header"><span>内存</span><span class="resource-value {{ mem_c }}" data-an="mem">{% if m.mem_pct is defined %}{{ m.mem_pct }}%{% else %}—{% endif %}</span></div><progress class="bar resource-progress {{ mem_c }}" data-anprog="mem" max="100" value="{{ m.mem_pct|default(0) }}"></progress></div>
+      {% set disk_v = m.disk_pct|default(0)|float %}{% set disk_c = 'pc-blue' if disk_v <= 50 else ('pc-yellow' if disk_v <= 80 else 'pc-red') %}
+      <div class="resource-item"><div class="resource-header"><span>硬盘</span><span class="resource-value {{ disk_c }}" data-an="disk">{% if m.disk_pct is defined %}{{ m.disk_pct }}%{% else %}—{% endif %}</span></div><progress class="bar resource-progress {{ disk_c }}" data-anprog="disk" max="100" value="{{ m.disk_pct|default(0) }}"></progress></div>
+      {% set tcp_v = m.tcp_conns|default(0)|float %}{% set tcp_c = 'pc-blue' if tcp_v <= 5000 else ('pc-yellow' if tcp_v <= 8000 else 'pc-red') %}
+      <div class="resource-item"><div class="resource-header"><span>TCP</span><span class="resource-value {{ tcp_c }}" data-an="tcp">{{ m.tcp_conns if m.tcp_conns is defined else '—' }}</span></div><progress class="bar resource-progress {{ tcp_c }}" data-anprog="tcp" max="10000" value="{{ [tcp_v, 10000]|min }}"></progress></div>
+      {% set udp_v = m.udp_conns|default(0)|float %}{% set udp_c = 'pc-blue' if udp_v <= 5000 else ('pc-yellow' if udp_v <= 8000 else 'pc-red') %}
+      <div class="resource-item"><div class="resource-header"><span>UDP</span><span class="resource-value {{ udp_c }}" data-an="udp">{{ m.udp_conns if m.udp_conns is defined else '—' }}</span></div><progress class="bar resource-progress {{ udp_c }}" data-anprog="udp" max="10000" value="{{ [udp_v, 10000]|min }}"></progress></div>
+      {% set load_v = m.load|default(0)|float %}{% set load_c = 'lc-green' if load_v <= 0.5 else ('lc-yellow' if load_v <= 0.8 else 'lc-red') %}
+      <div class="resource-item"><div class="resource-header"><span>负载</span><span class="resource-value nc-load {{ load_c }}" data-an="load">{{ m.load|default('—') or '—' }}</span></div></div>
+    <div class="admin-node-tools">
+      <button class="tool-btn" type="button" title="查看详情" aria-label="查看详情" data-dialog-open="node-detail-{{ n.id }}"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 24c6-9 12-13 20-13s14 4 20 13c-6 9-12 13-20 13S10 33 4 24z"/><circle cx="24" cy="24" r="6"/></svg></button>
+      <button class="tool-btn" type="button" title="编辑节点" aria-label="编辑节点" data-dialog-open="node-edit-{{ n.id }}"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M33 6l9 9-22 22-11 2 2-11z"/><path d="M28 11l9 9"/></svg></button>
+      <button class="tool-btn" type="button" title="分配用户" aria-label="分配用户" data-dialog-open="node-assign-{{ n.id }}"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"><circle cx="19" cy="16" r="7"/><path d="M5 40c1-8 7-12 14-12s13 4 14 12"/><path d="M37 22v12M31 28h12"/></svg></button>
+      <form method="post" action="{{ url_for('admin_node_test', node_id=n.id) }}" class="tool-form"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="tool-btn" type="submit" title="测试连通性" aria-label="测试连通性"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M27 4L10 28h11l-2 16 19-26H26z"/></svg></button></form>
+      <button class="tool-btn tool-btn--danger" type="button" title="删除节点" aria-label="删除节点" data-dialog-open="delete-node-{{ n.id }}"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"><path d="M10 14h28M18 14V8h12v6M14 14l2 26h16l2-26M20 21v12M28 21v12"/></svg></button>
+    </div>
+    <dialog id="node-detail-{{ n.id }}" class="confirm-dialog node-admin-dialog"><div class="dialog-card">
+      <div class="panel-heading"><div><h2>节点详情 · #{{ n.id }} <span data-emoji>{{ n.name }}</span></h2><p>{{ n.state_label }} · 最近心跳 {{ n.last_seen_short or '从未' }}</p></div><button class="icon-button" type="button" data-dialog-close aria-label="关闭">×</button></div>
+      <div class="dialog-body">
+        <div class="decision-grid">
+          <div class="decision-item"><span>磁盘</span><strong>{% if m.disk_pct is defined %}{{ m.disk_pct }}%{% else %}—{% endif %}</strong></div>
+          <div class="decision-item"><span>在线时长</span><strong>{{ ((m.uptime|default(0)) // 3600) }} 小时</strong></div>
+          <div class="decision-item"><span>内核</span><strong>{{ n.info.kernel|default('—') }}</strong></div>
+          <div class="decision-item"><span>Agent 版本</span><strong>{{ n.agent_version|default('—') }}</strong></div>
+          <div class="decision-item"><span>网卡接收</span><strong>{{ (m.net_rx_bps|default(0))|bytes_label }}/s</strong></div>
+          <div class="decision-item"><span>网卡发送</span><strong>{{ (m.net_tx_bps|default(0))|bytes_label }}/s</strong></div>
+          <div class="decision-item"><span>主机名</span><strong>{{ n.hostname|default('—') }}</strong></div>
+          <div class="decision-item"><span>上报地址</span><strong>{{ n.address|default('—') }}</strong></div>
+          <div class="decision-item"><span>入口显示 IP</span><strong>{{ n.display_ip|default('') or '未设置' }}</strong></div>
+          <div class="decision-item"><span>全局限速</span><strong>{{ n.rate_limit_mbps|default(0) }} Mbps</strong></div>
+          <div class="decision-item"><span>最大连接数</span><strong>{{ n.max_connections|default(0) or '不限' }}</strong></div>
+          <div class="decision-item"><span>流量倍率</span><strong>×{{ n.multiplier|default(1) }}</strong></div>
+        </div>
+      </div>
+      <div class="dialog-actions"><button class="button secondary" type="button" data-dialog-close>关闭</button></div>
+    </div></dialog>
+    <dialog id="node-edit-{{ n.id }}" class="confirm-dialog node-admin-dialog"><form method="post" action="{{ url_for('admin_node_edit', node_id=n.id) }}" class="dialog-card">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="panel-heading"><div><h2>编辑节点 · #{{ n.id }}</h2><p>修改节点名称、入口显示 IP、倍率与限制</p></div><button class="icon-button" type="button" data-dialog-close aria-label="关闭">×</button></div>
+      <div class="dialog-body form-inline-grid">
+        <label>名称<input name="name" value="{{ n.name }}" maxlength="60" required></label>
+        <label>地区/备注<input name="region" value="{{ n.region }}" maxlength="60"></label>
+        <label>入口显示 IP<input name="display_ip" value="{{ n.display_ip|default('') }}" placeholder="留空则用节点上报地址"></label>
+        <label>流量倍率<input name="multiplier" type="number" step="0.01" min="0.01" value="{{ n.multiplier|default(1) }}"></label>
+        <label>全局限速 Mbps（0 不限）<input name="rate_limit_mbps" type="number" min="0" value="{{ n.rate_limit_mbps|default(0) }}"></label>
+        <label>最大连接数（0 不限）<input name="max_connections" type="number" min="0" value="{{ n.max_connections|default(0) }}"></label>
+        <label>可用端口起始（留空不限）<input name="port_min" type="number" min="0" max="65535" value="{{ n.port_min or '' }}" placeholder="例如 15000"></label>
+        <label>可用端口结束（留空不限）<input name="port_max" type="number" min="0" max="65535" value="{{ n.port_max or '' }}" placeholder="例如 15010"></label>
+      </div>
+      <div class="dialog-actions"><button class="button secondary" type="button" data-dialog-close>取消</button><button class="button primary" type="submit">保存节点信息</button></div>
+    </form></dialog>
+    <dialog id="node-assign-{{ n.id }}" class="confirm-dialog node-admin-dialog"><div class="dialog-card">
+      <div class="panel-heading"><div><h2>分配用户 · #{{ n.id }} <span data-emoji>{{ n.name }}</span></h2><p>为该节点分配用户可用的端口范围（节点可用端口：{% if n.port_min and n.port_max %}{{ n.port_min }}–{{ n.port_max }}{% else %}不限{% endif %}）；已分配用户可在下方直接编辑端口段</p></div><button class="icon-button" type="button" data-dialog-close aria-label="关闭">×</button></div>
+      <div class="dialog-body">
+        {% set mine = assignments|selectattr('node_id', 'equalto', n.id)|list %}
+        {% set assigned_ids = mine|map(attribute='user_id')|list %}
+        <form id="assign-add-{{ n.id }}" method="post" action="{{ url_for('admin_node_assign', node_id=n.id) }}" class="form-inline-grid assign-add-form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <label>分配给用户<select name="user_id" required>{% for u in users if u.id not in assigned_ids %}<option value="{{ u.id }}">{{ u.username }}</option>{% endfor %}</select></label>
+          <label>端口起始<input name="port_start" type="number" min="{{ n.port_min if n.port_min else 1 }}" max="{{ n.port_max if n.port_max else 65535 }}" required placeholder="{{ n.port_min if n.port_min else 15000 }}"></label>
+          <label>端口结束<input name="port_end" type="number" min="{{ n.port_min if n.port_min else 1 }}" max="{{ n.port_max if n.port_max else 65535 }}" required placeholder="{{ n.port_max if n.port_max else 15010 }}"></label>
+        </form>
+        {% if users|length == assigned_ids|length %}<p class="muted-hint">全部用户都已分配该节点，如需调整请在下方编辑。</p>{% endif %}
+        {% if mine %}
+        <div class="assign-list">
+          <div class="assign-list__title">已分配用户（{{ mine|length }}）</div>
+          {% for a in mine %}
+          <div class="assign-row">
+            <span class="assign-user" title="{{ a.username }}">{{ a.username }}</span>
+            <form method="post" action="{{ url_for('admin_node_assign', node_id=n.id) }}" class="assign-edit-form">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <input type="hidden" name="user_id" value="{{ a.user_id }}">
+              <input type="number" name="port_start" min="{{ n.port_min if n.port_min else 1 }}" max="{{ n.port_max if n.port_max else 65535 }}" value="{{ a.port_start }}" required aria-label="端口起始">
+              <span class="assign-dash">–</span>
+              <input type="number" name="port_end" min="{{ n.port_min if n.port_min else 1 }}" max="{{ n.port_max if n.port_max else 65535 }}" value="{{ a.port_end }}" required aria-label="端口结束">
+              <button class="button secondary assign-save" type="submit">保存</button>
+            </form>
+            <form method="post" action="{{ url_for('admin_node_unassign', node_id=n.id, assignment_id=a.id) }}" class="assign-del-form">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button class="button secondary" type="submit">取消分配</button>
+            </form>
+          </div>
+          {% endfor %}
+        </div>
+        {% else %}<p class="muted-hint">该节点尚未分配给任何用户。</p>{% endif %}
+      </div>
+      <div class="dialog-actions"><button class="button secondary" type="button" data-dialog-close>关闭</button><button class="button primary" type="submit" form="assign-add-{{ n.id }}">保存分配</button></div>
+    </div></dialog>
+    
+    
+    <dialog id="delete-node-{{ n.id }}" class="confirm-dialog"><form method="post" action="{{ url_for('admin_node_delete', node_id=n.id) }}" class="dialog-card" data-confirm-form>
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="panel-heading"><div><h2>确认删除节点 <span data-emoji>{{ n.name }}</span></h2><p>此操作不可撤销，需要多步确认</p></div><button class="icon-button" type="button" data-dialog-close aria-label="关闭">×</button></div>
+      <div class="dialog-body confirm-copy">
+        <p>将一并清除该节点下的<b>全部转发规则</b>、累计用量、统计与每日流量数据、以及该节点的用户分配记录。</p>
+        <label class="confirm-check"><input type="checkbox" name="confirm_delete" value="1" required data-confirm-check> <span>我已知晓：上述数据将被永久删除，且该节点必须先卸载 Agent（或确认已离线）</span></label>
+        <label class="confirm-name">请输入节点完整名称以确认：
+          <code data-expected-name="{{ n.name }}">{{ n.name }}</code>
+          <input type="text" name="confirm_name" autocomplete="off" required placeholder="在此输入完整节点名称" data-confirm-name data-expected="{{ n.name }}">
+        </label>
+      </div>
+      <div class="dialog-actions"><button class="button secondary" type="button" data-dialog-close>取消</button><button class="button danger" type="submit" disabled data-confirm-submit>确认删除</button></div>
+    </form></dialog>
+  </article>
+{% else %}
+  <p class="muted-hint">还没有节点。在上方输入节点名称生成一键接入命令。</p>
+{% endfor %}
+</section>
+{% endblock %}

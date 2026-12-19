@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Self-update helper for nft-forward-panel.
+# Self-update helper for mochi-forward-panel.
 #
 # Started by the panel (POST /api/update) as a transient systemd unit, so the
 # restart below cannot kill the process that triggered it.  Only releases of
@@ -8,7 +8,7 @@
 
 set -Euo pipefail
 
-APP_NAME="nft-forward-panel"
+APP_NAME="mochi-forward-panel"
 INSTALL_DIR="/opt/${APP_NAME}"
 DATA_DIR="${PANEL_DATA_DIR:-/var/lib/${APP_NAME}}"
 REPO="${PANEL_UPDATE_REPO:-CinnieMochi/Mochi-Forward-Panel}"
@@ -65,7 +65,7 @@ import sys
 payload = json.load(open(sys.argv[1], encoding="utf-8"))
 tag = str(payload.get("tag_name") or "").lstrip("v")
 assets = {item.get("name"): item for item in payload.get("assets") or []}
-archive = assets.get("nft-forward-panel.tar.gz")
+archive = assets.get("mochi-forward-panel.tar.gz")
 if not tag or not archive:
     raise SystemExit(1)
 print(tag)
@@ -94,7 +94,7 @@ fi
 write_status installing "正在安装 v${TAG}"
 mkdir -p "$WORK/pkg"
 tar -xzf "$WORK/package.tar.gz" -C "$WORK/pkg" || fail "解包失败"
-SOURCE="$WORK/pkg/nft-forward-panel"
+SOURCE="$WORK/pkg/mochi-forward-panel"
 [ -f "$SOURCE/app.py" ] || fail "发布包内缺少 app.py"
 
 TIMESTAMP="$(date '+%Y%m%d-%H%M%S')"

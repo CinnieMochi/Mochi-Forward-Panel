@@ -7,9 +7,11 @@ command.
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import ipaddress
 import json
+import socket
 import math
 import os
 import re
@@ -71,9 +73,9 @@ _connection_cache: tuple[float, dict[str, object]] = (
 )
 _probe_cache: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
 
-PANEL_VERSION = "1.5.3"
+PANEL_VERSION = "2.0.5"
 UPDATE_REPO = os.environ.get("PANEL_UPDATE_REPO", "CinnieMochi/Mochi-Forward-Panel")
-UPDATE_ARCHIVE_NAME = "nft-forward-panel.tar.gz"
+UPDATE_ARCHIVE_NAME = "mochi-forward-panel.tar.gz"
 LATEST_RELEASE_TTL = 900.0
 _latest_release_lock = threading.Lock()
 _latest_release_cache: tuple[float, dict[str, Any]] = (0.0, {})
@@ -389,6 +391,19 @@ def init_schema(app: Flask) -> None:
                 updated_at TEXT NOT NULL DEFAULT '',
                 PRIMARY KEY (listen_port, owner_id)
             );
+            CREATE TABLE IF NOT EXISTS nodes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                region TEXT NOT NULL DEFAULT '',
+                token_hash TEXT NOT NULL UNIQUE,
+                status TEXT NOT NULL DEFAULT 'pending',
+                hostname TEXT NOT NULL DEFAULT '',
+                address TEXT NOT NULL DEFAULT '',
+                agent_version TEXT NOT NULL DEFAULT '',
+                info TEXT NOT NULL DEFAULT '{}',
+                last_seen TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS login_attempts (
                 remote_addr TEXT NOT NULL,
                 attempted_at INTEGER NOT NULL
@@ -461,9 +476,30 @@ def init_schema(app: Flask) -> None:
             "note": "ALTER TABLE forward_rules ADD COLUMN note TEXT NOT NULL DEFAULT ''",
             "uses_owner_defaults": "ALTER TABLE forward_rules ADD COLUMN uses_owner_defaults INTEGER NOT NULL DEFAULT 0",
             "manual_disabled": "ALTER TABLE forward_rules ADD COLUMN manual_disabled INTEGER NOT NULL DEFAULT 0",
+            "node_id": "ALTER TABLE forward_rules ADD COLUMN node_id INTEGER NOT NULL DEFAULT 0",
+            "protocol": "ALTER TABLE forward_rules ADD COLUMN protocol TEXT NOT NULL DEFAULT 'both'",
         }.items():
             if name not in rule_columns:
                 connection.execute(sql)
+        node_cols = {row[1] for row in connection.execute("PRAGMA table_info(nodes)")}
+        for name, sql in {
+            "display_ip": "ALTER TABLE nodes ADD COLUMN display_ip TEXT NOT NULL DEFAULT ''",
+            "port_min": "ALTER TABLE nodes ADD COLUMN port_min INTEGER NOT NULL DEFAULT 0",
+            "port_max": "ALTER TABLE nodes ADD COLUMN port_max INTEGER NOT NULL DEFAULT 0",
+            "token_expires_at": "ALTER TABLE nodes ADD COLUMN token_expires_at TEXT",
+            "multiplier": "ALTER TABLE nodes ADD COLUMN multiplier REAL NOT NULL DEFAULT 1",
+            "metrics": "ALTER TABLE nodes ADD COLUMN metrics TEXT NOT NULL DEFAULT '{}'",
+            "max_connections": "ALTER TABLE nodes ADD COLUMN max_connections INTEGER NOT NULL DEFAULT 0",
+            "rate_limit_mbps": "ALTER TABLE nodes ADD COLUMN rate_limit_mbps INTEGER NOT NULL DEFAULT 0",
+        }.items():
+            if name not in node_cols:
+                connection.execute(sql)
+        user_cols = {row[1] for row in connection.execute("PRAGMA table_info(users)")}
+        if "max_connections" not in user_cols:
+            connection.execute("ALTER TABLE users ADD COLUMN max_connections INTEGER NOT NULL DEFAULT 0")
+        connection.execute("CREATE TABLE IF NOT EXISTS node_assignments (id INTEGER PRIMARY KEY AUTOINCREMENT, node_id INTEGER NOT NULL, user_id INTEGER NOT NULL, port_start INTEGER NOT NULL, port_end INTEGER NOT NULL, created_at TEXT NOT NULL, UNIQUE(node_id, user_id))")
+        connection.execute("CREATE TABLE IF NOT EXISTS node_rule_stats (node_id INTEGER NOT NULL, listen_port INTEGER NOT NULL, raw_out INTEGER NOT NULL DEFAULT 0, raw_in INTEGER NOT NULL DEFAULT 0, latency_ms REAL, conn_tcp INTEGER NOT NULL DEFAULT 0, conn_udp INTEGER NOT NULL DEFAULT 0, out_bps REAL NOT NULL DEFAULT 0, in_bps REAL NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT '', PRIMARY KEY(node_id, listen_port))")
+        connection.execute("CREATE TABLE IF NOT EXISTS node_rule_daily (node_id INTEGER NOT NULL, listen_port INTEGER NOT NULL, day TEXT NOT NULL, bytes INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(node_id, listen_port, day))")
         counter_columns = {row[1] for row in connection.execute("PRAGMA table_info(rule_counter_state)")}
         for name, sql in {
             "inbound_bps": "ALTER TABLE rule_counter_state ADD COLUMN inbound_bps REAL NOT NULL DEFAULT 0",
@@ -879,7 +915,13 @@ def admin_required(view: Callable[..., Any]) -> Callable[..., Any]:
 
 
 def page_context(**extra: Any) -> dict[str, Any]:
-    return {"user": current_user(), "csrf_token": csrf_token(), "panel_version": PANEL_VERSION, **extra}
+    _pc_user = current_user()
+    _pc_avatar = False
+    try:
+        _pc_avatar = bool(_pc_user is not None and _pc_user["avatar_filename"] and os.path.exists(os.path.join(current_app.config["UPLOAD_DIR"], _pc_user["avatar_filename"])))
+    except Exception:
+        _pc_avatar = False
+    return {"user": _pc_user, "csrf_token": csrf_token(), "panel_version": PANEL_VERSION, "avatar_ok": _pc_avatar, **extra}
 
 
 def _rate_limit_remaining(remote_addr: str) -> int:
@@ -952,10 +994,9 @@ def human_bytes(value: int) -> str:
         if size < 1024 or unit == "TB":
             if unit == "B":
                 return f"{int(size)} B"
-            text = f"{size:.1f}".rstrip("0").rstrip(".")
-            return f"{text} {unit}"
+            return f"{size:.2f} {unit}"
         size /= 1024
-    return f"{size:.1f} TB"
+    return f"{size:.2f} TB"
 
 
 def package_breakdown(
@@ -1172,7 +1213,7 @@ def fetch_latest_release(force: bool = False) -> dict[str, Any]:
         f"https://api.github.com/repos/{UPDATE_REPO}/releases/latest",
         headers={
             "Accept": "application/vnd.github+json",
-            "User-Agent": f"nft-forward-panel/{PANEL_VERSION}",
+            "User-Agent": f"mochi-forward-panel/{PANEL_VERSION}",
         },
     )
     try:
@@ -1314,7 +1355,7 @@ def reconcile_rule_state(app: Flask, at: datetime | None = None, force_apply: bo
     try:
         with ApplyLock(Path(app.config["DATA_DIR"])):
             rows = connection.execute(
-                "SELECT * FROM forward_rules ORDER BY listen_port"
+                "SELECT * FROM forward_rules WHERE node_id = 0 ORDER BY listen_port"
             ).fetchall()
             manager = NftManager(app.config["FORWARD_CONFIG"], app.config["MAIN_CONFIG"], app.config["SYSCTL_CONFIG"])
             previously_enabled = [row_to_rule(row) for row in rows if not row["paused_reason"]]
@@ -1478,8 +1519,439 @@ def start_policy_scheduler(app: Flask) -> None:
     threading.Thread(target=observability_worker, name="nfp-live-observability", daemon=True).start()
 
 
+_dns_cache: dict[str, tuple[float, str]] = {}
+_HOSTNAME_RE = re.compile(r"^(?=.{1,253}$)([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$")
+
+
+def resolve_ipv4_cached(host: str) -> str:
+    host = str(host or "").strip()
+    try:
+        ipaddress.IPv4Address(host)
+        return host
+    except Exception:
+        pass
+    now_ts = time.time()
+    hit = _dns_cache.get(host)
+    if hit and now_ts - hit[0] < 60:
+        return hit[1]
+    ipv = socket.gethostbyname(host)
+    _dns_cache[host] = (now_ts, ipv)
+    return ipv
+
+
+def validate_destination_host(value: str) -> str:
+    text = str(value or "").strip()
+    try:
+        ipaddress.IPv4Address(text)
+        return text
+    except Exception:
+        pass
+    if _HOSTNAME_RE.match(text):
+        return text.lower()
+    raise NftOperationError("目标地址不是有效的 IPv4 或域名。")
+
+
+AGENT_INSTALL_SCRIPT = r'''#!/usr/bin/env bash
+# Mochi Forward node agent installer (WebSocket long connection). Usage:
+#   curl -fsSL <panel>/agent/install.sh -o /tmp/mochi-agent.sh
+#   sudo bash /tmp/mochi-agent.sh --panel <panel-url> --token <node-token>
+set -euo pipefail
+PANEL=""; TOKEN=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --panel) PANEL="${2:-}"; shift 2 ;;
+    --token) TOKEN="${2:-}"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+if [ -z "$PANEL" ] || [ -z "$TOKEN" ]; then echo "usage: mochi-agent.sh --panel URL --token TOKEN" >&2; exit 1; fi
+if ! command -v python3 >/dev/null 2>&1; then echo "python3 is required" >&2; exit 1; fi
+if ! python3 -c "import websockets" >/dev/null 2>&1; then
+  (apt-get update -qq && apt-get install -y -qq python3-websockets) >/dev/null 2>&1 || true
+fi
+if ! python3 -c "import websockets" >/dev/null 2>&1; then
+  (pip3 install --break-system-packages -q websockets || pip3 install -q websockets) >/dev/null 2>&1 || true
+fi
+if ! python3 -c "import websockets" >/dev/null 2>&1; then echo "python websockets module is required" >&2; exit 1; fi
+install -d -m 0700 /etc/mochi-agent
+install -d -m 0755 /etc/nftables.d
+umask 077
+printf "NFP_PANEL=%s\nNFP_TOKEN=%s\n" "$PANEL" "$TOKEN" > /etc/mochi-agent/agent.env
+cat > /usr/local/sbin/mochi-agent.py <<'PYEOF'
+#!/usr/bin/env python3
+"""Mochi Forward node agent (WebSocket long connection + metrics reporting)."""
+import asyncio, hashlib, json, os, platform, re, shutil, socket, subprocess, time
+
+PANEL = os.environ.get("NFP_PANEL", "").rstrip("/")
+TOKEN = os.environ.get("NFP_TOKEN", "")
+STATE_PATH = "/etc/mochi-agent/state.json"
+CONF_PATH = "/etc/nftables.d/port-forward.conf"
+NFT = shutil.which("nft") or "/usr/sbin/nft"
+TABLE = "port_forward"
+_PREV = {}
+
+
+def _meminfo():
+    try:
+        data = {}
+        for line in open("/proc/meminfo"):
+            key, _, rest = line.partition(":")
+            data[key] = rest.strip()
+        total = int(data.get("MemTotal", "0 kB").split()[0])
+        avail = int(data.get("MemAvailable", data.get("MemFree", "0 kB")).split()[0])
+        return total, total - avail
+    except Exception:
+        return 0, 0
+
+
+def _load():
+    try:
+        return "%.2f" % os.getloadavg()[0]
+    except Exception:
+        return ""
+
+
+def _address():
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except Exception:
+        return ""
+
+
+def _load_state():
+    try:
+        with open(STATE_PATH) as fh:
+            return json.load(fh)
+    except Exception:
+        return {}
+
+
+def _save_state(state):
+    tmp = STATE_PATH + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump(state, fh)
+    os.replace(tmp, STATE_PATH)
+
+
+def _nft(args):
+    return subprocess.run([NFT] + args, capture_output=True, text=True)
+
+
+def apply_desired(payload):
+    script = payload.get("nft") or ""
+    if not script.strip():
+        return payload.get("nft_error") or "no-script"
+    digest = payload.get("nft_sha256") or hashlib.sha256(script.encode()).hexdigest()
+    state = _load_state()
+    if state.get("applied") == digest:
+        return "unchanged"
+    lines = script.splitlines()
+    head = []
+    if lines and lines[0].startswith("#!"):
+        head = [lines.pop(0)]
+    exists = _nft(["list", "table", "ip", TABLE]).returncode == 0
+    tx = list(head)
+    tx.append("# Loaded by mochi-agent as a single nftables transaction.")
+    if exists:
+        tx.append("delete table ip " + TABLE)
+    tx.extend(lines)
+    path = "/etc/mochi-agent/desired.nft"
+    with open(path, "w") as fh:
+        fh.write("\n".join(tx) + "\n")
+    check = _nft(["-c", "-f", path])
+    if check.returncode != 0:
+        state["last_error"] = (check.stderr or check.stdout).strip()[:500]
+        state["last_attempt"] = int(time.time())
+        _save_state(state)
+        return "check-failed"
+    result = _nft(["-f", path])
+    if result.returncode != 0:
+        state["last_error"] = (result.stderr or result.stdout).strip()[:500]
+        state["last_attempt"] = int(time.time())
+        _save_state(state)
+        return "apply-failed"
+    try:
+        with open(CONF_PATH, "w") as fh:
+            fh.write(script)
+    except Exception:
+        pass
+    state.update({"applied": digest, "applied_at": int(time.time()), "last_error": "", "rules": len(payload.get("rules") or [])})
+    _save_state(state)
+    return "applied"
+
+
+def _nft_bytes():
+    out = {}
+    r = _nft(["list", "table", "ip", TABLE])
+    if r.returncode != 0:
+        return out
+    rx = re.compile(r'counter packets (\d+) bytes (\d+) .*comment "nfp:traffic-(out|in):(\d+)"')
+    for line in r.stdout.splitlines():
+        m = rx.search(line)
+        if m:
+            port = int(m.group(4)); kind = m.group(3); b = int(m.group(2))
+            out.setdefault(port, {"out": 0, "in": 0})[kind] = b
+    return out
+
+
+def _connections(ports, local_ip):
+    res = {p: {"tcp": 0, "udp": 0} for p in ports}
+    try:
+        if os.path.exists("/proc/net/nf_conntrack"):
+            for line in open("/proc/net/nf_conntrack"):
+                parts = line.split()
+                if len(parts) < 4:
+                    continue
+                proto = parts[2]
+                if proto not in ("tcp", "udp"):
+                    continue
+                kv = {}
+                for _tok in parts:
+                    if "=" in _tok:
+                        _k, _v = _tok.split("=", 1)
+                        if _k not in kv:
+                            kv[_k] = _v
+                try:
+                    dp = int(kv.get("dport", "0"))
+                except Exception:
+                    continue
+                if dp in res and kv.get("dst") == local_ip:
+                    res[dp][proto] += 1
+    except Exception:
+        pass
+    return res
+
+
+def _latency(host, port, timeout=0.8):
+    try:
+        ip = host
+        try:
+            socket.inet_aton(host)
+        except OSError:
+            ip = socket.gethostbyname(host)
+        t0 = time.perf_counter()
+        s = socket.create_connection((ip, int(port)), timeout=timeout)
+        s.close()
+        return round((time.perf_counter() - t0) * 1000, 1)
+    except Exception:
+        return None
+
+
+def _cpu_pct():
+    try:
+        parts = [int(x) for x in open("/proc/stat").readline().split()[1:]]
+        idle = parts[3] + (parts[4] if len(parts) > 4 else 0)
+        total = sum(parts)
+        prev = _PREV.get("cpu")
+        _PREV["cpu"] = (total, idle)
+        if not prev:
+            return 0.0
+        dt = total - prev[0]
+        di = idle - prev[1]
+        return round(max(0.0, min(100.0, 100.0 * (dt - di) / dt)), 1) if dt > 0 else 0.0
+    except Exception:
+        return 0.0
+
+
+def _net_bytes():
+    rx = tx = 0
+    try:
+        for i, line in enumerate(open("/proc/net/dev")):
+            if i < 2 or ":" not in line:
+                continue
+            name, rest = line.split(":", 1)
+            if name.strip() == "lo":
+                continue
+            cols = rest.split()
+            rx += int(cols[0]); tx += int(cols[8])
+    except Exception:
+        pass
+    return rx, tx
+
+
+def system_metrics():
+    mem_total, mem_used = _meminfo()
+    disk_total = disk_used = 0
+    try:
+        st = os.statvfs("/")
+        disk_total = st.f_blocks * st.f_frsize
+        disk_used = (st.f_blocks - st.f_bfree) * st.f_frsize
+    except Exception:
+        pass
+    uptime = 0
+    try:
+        uptime = int(float(open("/proc/uptime").read().split()[0]))
+    except Exception:
+        pass
+    rx, tx = _net_bytes()
+    now_t = time.time()
+    nrx = ntx = 0.0
+    prev = _PREV.get("net")
+    _PREV["net"] = (now_t, rx, tx)
+    if prev and now_t > prev[0]:
+        nrx = round(max(0, rx - prev[1]) / (now_t - prev[0]), 1)
+        ntx = round(max(0, tx - prev[2]) / (now_t - prev[0]), 1)
+    tcp_c = udp_c = 0
+    try:
+        with open("/proc/net/nf_conntrack") as _cf:
+            for _cl in _cf:
+                _cp = _cl.split()
+                if len(_cp) > 2:
+                    if _cp[2] == "tcp":
+                        tcp_c += 1
+                    elif _cp[2] == "udp":
+                        udp_c += 1
+    except Exception:
+        pass
+    return {"cpus": os.cpu_count(), "load": _load(), "cpu_pct": _cpu_pct(),
+            "mem_pct": round(mem_used * 100.0 / mem_total, 1) if mem_total else 0,
+            "mem_used": mem_used * 1024, "mem_total": mem_total * 1024,
+            "disk_pct": round(disk_used * 100.0 / disk_total, 1) if disk_total else 0,
+            "disk_used": disk_used, "disk_total": disk_total,
+            "tcp_conns": tcp_c, "udp_conns": udp_c,
+            "uptime": uptime, "net_rx_bps": nrx, "net_tx_bps": ntx}
+
+
+def build_heartbeat():
+    state = _load_state()
+    sm = system_metrics()
+    return {"hostname": socket.gethostname(), "address": _address(), "agent_version": "3.0-ws",
+            "info": {"cpus": os.cpu_count(), "load": _load(), "mem": "%.0f%%" % (sm.get("mem_pct", 0) or 0), "kernel": platform.release()},
+            "nft_status": state.get("applied", ""), "nft_error": state.get("last_error", "")}
+
+
+def build_report(payload, local_ip):
+    rules = payload.get("rules") or []
+    counters = _nft_bytes()
+    ports = []
+    for r in rules:
+        try:
+            ports.append(int(r.get("listen_port")))
+        except Exception:
+            pass
+    conns = _connections(ports, local_ip)
+    lat = {}
+    try:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=min(8, max(1, len(rules)))) as ex:
+            futures = {ex.submit(_latency, str(r.get("destination_ip") or ""), r.get("destination_port") or 0): int(r.get("listen_port")) for r in rules}
+            for fut, p in futures.items():
+                try:
+                    lat[p] = fut.result(timeout=1.0)
+                except Exception:
+                    lat[p] = None
+    except Exception:
+        lat = {}
+    per = {}
+    for r in rules:
+        try:
+            port = int(r.get("listen_port"))
+        except Exception:
+            continue
+        per[str(port)] = {"out": int(counters.get(port, {}).get("out", 0)), "in": int(counters.get(port, {}).get("in", 0)),
+                          "tcp": int(conns.get(port, {}).get("tcp", 0)), "udp": int(conns.get(port, {}).get("udp", 0)),
+                          "latency_ms": lat.get(port)}
+    return {"system": system_metrics(), "rules": per}
+
+
+async def run_ws():
+    import ssl as _ssl
+    import websockets
+    base = PANEL.replace("https://", "wss://").replace("http://", "ws://")
+    url = base + "/agent/ws"
+    ctx = _ssl.create_default_context() if url.startswith("wss://") else None
+    import inspect as _inspect
+    _hp = {"Authorization": "Bearer " + TOKEN}
+    _auth_kw = {}
+    try:
+        _params = _inspect.signature(websockets.connect).parameters
+        if "additional_headers" in _params:
+            _auth_kw["additional_headers"] = _hp
+        else:
+            _auth_kw["extra_headers"] = _hp
+    except Exception:
+        _auth_kw["extra_headers"] = _hp
+    backoff = 1
+    while True:
+        payload = None
+        try:
+            async with websockets.connect(url, ping_interval=10, ping_timeout=10, max_size=2 ** 22, open_timeout=15, ssl=ctx, **_auth_kw) as ws:
+                backoff = 1
+                async def receiver():
+                    nonlocal payload
+                    async for raw in ws:
+                        try:
+                            msg = json.loads(raw)
+                        except Exception:
+                            continue
+                        if msg.get("type") == "rules":
+                            payload = msg
+                            status = apply_desired(msg)
+                            if status != "unchanged":
+                                print("agent:", status, flush=True)
+                            try:
+                                with open("/etc/mochi-agent/rules.json", "w") as fh:
+                                    json.dump(msg.get("rules", []), fh)
+                            except Exception:
+                                pass
+                rt = asyncio.create_task(receiver())
+                tick = 0
+                while not rt.done():
+                    if payload is None:
+                        await asyncio.sleep(0.2)
+                        continue
+                    if tick % 10 == 0:
+                        await ws.send(json.dumps({"type": "heartbeat", "data": build_heartbeat()}))
+                    body = await asyncio.to_thread(build_report, payload, _address())
+                    await ws.send(json.dumps({"type": "report", "data": body}))
+                    tick += 1
+                    await asyncio.sleep(1)
+        except Exception as exc:
+            print("agent ws error:", exc, flush=True)
+        await asyncio.sleep(backoff)
+        backoff = min(30, backoff * 2)
+
+
+def main():
+    asyncio.run(run_ws())
+
+
+if __name__ == "__main__":
+    main()
+PYEOF
+chmod 0755 /usr/local/sbin/mochi-agent.py
+cat > /etc/systemd/system/mochi-agent.service <<UNIT
+[Unit]
+Description=Mochi Forward Node Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/mochi-agent/agent.env
+ExecStart=/usr/bin/python3 /usr/local/sbin/mochi-agent.py
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=full
+ReadWritePaths=/etc/mochi-agent /etc/nftables.d
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload
+systemctl enable mochi-agent >/dev/null 2>&1 || true
+systemctl restart mochi-agent
+echo "Mochi Forward agent (WS) installed: $(systemctl is-active mochi-agent)"
+'''
+
+
 def create_app(test_config: dict[str, Any] | None = None) -> Flask:
-    data_dir = Path(os.environ.get("PANEL_DATA_DIR", "/var/lib/nft-forward-panel"))
+    data_dir = Path(os.environ.get("PANEL_DATA_DIR", "/var/lib/mochi-forward-panel"))
     secret_key = os.environ.get("PANEL_SECRET_KEY")
     if not secret_key and not test_config:
         raise RuntimeError("必须设置 PANEL_SECRET_KEY（例如 openssl rand -hex 32）。")
@@ -1522,6 +1994,8 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Referrer-Policy"] = "same-origin"
         response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+        if (response.mimetype or "").startswith("text/html") or (response.mimetype or "") == "application/json" or request.path.startswith("/api/"):
+            response.headers["Cache-Control"] = "no-store, max-age=0"
         response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
         if request.is_secure:
             response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
@@ -1590,36 +2064,844 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         get_db().commit()
         return jsonify({"ok": started, "message": message}), 202 if started else 409
 
-    @app.get("/")
-    @login_required
-    def dashboard() -> str:
-        user = current_user()
-        connection = get_db()
-        if user["role"] == "admin":
-            rules = connection.execute(
-                "SELECT r.*, u.username AS owner_name, u.identity_id AS owner_identity_id, u.expires_at AS owner_expires_at, u.monthly_reset_day AS owner_reset_day, u.monthly_reset_minute AS owner_reset_minute FROM forward_rules r JOIN users u ON u.id = r.owner_id ORDER BY r.listen_port"
-            ).fetchall()
-            owners = connection.execute("SELECT id, identity_id, username, max_rules, port_min, port_max, default_inbound_mbps, default_outbound_mbps, expires_at, monthly_reset_day, monthly_reset_minute FROM users WHERE active = 1 ORDER BY username").fetchall()
-        else:
-            rules = connection.execute(
-                "SELECT r.*, u.username AS owner_name, u.identity_id AS owner_identity_id, u.expires_at AS owner_expires_at, u.monthly_reset_day AS owner_reset_day, u.monthly_reset_minute AS owner_reset_minute FROM forward_rules r JOIN users u ON u.id = r.owner_id WHERE r.owner_id = ? ORDER BY r.listen_port",
-                (user["id"],),
-            ).fetchall()
-            owners = []
-        try:
-            status = NftManager(app.config["FORWARD_CONFIG"], app.config["MAIN_CONFIG"], app.config["SYSCTL_CONFIG"]).status()
-        except NftOperationError as exc:
-            status = {"nft_available": False, "nft_table_loaded": False, "ip_forward": False, "firewall_available": False, "firewall": f"检测失败：{exc}"}
-        rule_totals = {
+    def _rule_totals_map(connection: sqlite3.Connection) -> dict[tuple[int, int], tuple[int, int]]:
+        return {
             (int(item["listen_port"]), int(item["owner_id"])): (int(item["inbound_bytes"]), int(item["outbound_bytes"]))
             for item in connection.execute("SELECT listen_port, owner_id, inbound_bytes, outbound_bytes FROM rule_totals")
         }
-        return render_template("dashboard.html", **page_context(rules=rules, owners=owners, status=status, rule_totals=rule_totals))
+
+    def _nodes_map(connection: sqlite3.Connection) -> dict[int, dict[str, Any]]:
+        result: dict[int, dict[str, Any]] = {}
+        try:
+            _now = datetime.now(timezone.utc)
+            for row in connection.execute("SELECT id, name, display_ip, address, multiplier, last_seen FROM nodes ORDER BY id").fetchall():
+                ip = str(row["display_ip"] or row["address"] or "")
+                online = False
+                try:
+                    if row["last_seen"]:
+                        online = (_now - parse_utc(str(row["last_seen"]))).total_seconds() < 90
+                except Exception:
+                    online = False
+                result[int(row["id"])] = {"name": str(row["name"]), "ip": ip, "multiplier": float(row["multiplier"] or 1), "state": "online" if online else "offline"}
+        except Exception:
+            pass
+        return result
+
+    def _port_ranges_for_user(connection: sqlite3.Connection, user: sqlite3.Row) -> dict[int, str]:
+        out: dict[int, str] = {}
+        try:
+            for r in connection.execute("SELECT node_id, port_start, port_end FROM node_assignments WHERE user_id = ?", (int(user["id"]),)).fetchall():
+                out[int(r["node_id"])] = f"{int(r['port_start'])}–{int(r['port_end'])}"
+
+        except Exception:
+            pass
+        return out
+
+
+    def _visible_nodes_map(connection: sqlite3.Connection, user: sqlite3.Row) -> dict[int, dict[str, Any]]:
+        full = _nodes_map(connection)
+        allowed = {int(r["node_id"]) for r in connection.execute("SELECT node_id FROM node_assignments WHERE user_id = ?", (user["id"],)).fetchall()}
+        return {k: v for k, v in full.items() if k in allowed}
+
+
+    def _stats_map(connection: sqlite3.Connection) -> dict[tuple[int, int], dict[str, Any]]:
+        out: dict[tuple[int, int], dict[str, Any]] = {}
+        try:
+            for row in connection.execute("SELECT node_id, listen_port, latency_ms, conn_tcp, conn_udp FROM node_rule_stats").fetchall():
+                out[(int(row["node_id"]), int(row["listen_port"]))] = {"latency": row["latency_ms"], "tcp": int(row["conn_tcp"] or 0), "udp": int(row["conn_udp"] or 0)}
+        except Exception:
+            pass
+        return out
+
+    def _conn_summary(connection: sqlite3.Connection, owner_id: int | None) -> tuple[int, int]:
+        sql = ("SELECT COALESCE(SUM(s.conn_tcp),0) AS tcp, COALESCE(SUM(s.conn_udp),0) AS udp FROM node_rule_stats s "
+               "JOIN forward_rules r ON r.listen_port = s.listen_port AND r.node_id = s.node_id")
+        if owner_id is None:
+            row = connection.execute(sql).fetchone()
+        else:
+            row = connection.execute(sql + " WHERE r.owner_id = ?", (owner_id,)).fetchone()
+        return int(row["tcp"] or 0), int(row["udp"] or 0)
+
+
+
+    def _node_view(row: sqlite3.Row) -> dict[str, Any]:
+        try:
+            info = json.loads(row["info"] or "{}")
+        except (TypeError, ValueError):
+            info = {}
+        if not isinstance(info, dict):
+            info = {}
+        last_seen = str(row["last_seen"] or "")
+        online = False
+        if last_seen:
+            try:
+                seen = datetime.strptime(last_seen, "%Y-%m-%d %H:%M:%S UTC").replace(tzinfo=timezone.utc)
+                online = (datetime.now(timezone.utc) - seen).total_seconds() < 90
+            except ValueError:
+                online = False
+        state = "online" if online else ("offline" if last_seen else "pending")
+        mem_pct = None
+        mem_raw = str(info.get("mem", "") or "").strip()
+        if mem_raw.endswith("%"):
+            try:
+                mem_pct = max(0, min(100, int(float(mem_raw[:-1]))))
+            except ValueError:
+                mem_pct = None
+        return {
+            "id": int(row["id"]),
+            "name": row["name"],
+            "region": row["region"],
+            "state": state,
+            "state_label": {"online": "在线", "offline": "离线", "pending": "等待接入"}[state],
+            "hostname": row["hostname"],
+            "address": row["address"],
+            "info": info,
+            "mem_pct": mem_pct,
+            "display_ip": str((row["display_ip"] if "display_ip" in row.keys() else "") or row["address"] or ""),
+            "multiplier": float(row["multiplier"] or 1) if "multiplier" in row.keys() else 1.0,
+            "metrics": (json.loads(row["metrics"] or "{}") if "metrics" in row.keys() else {}),
+            "rate_limit_mbps": int(row["rate_limit_mbps"] or 0) if "rate_limit_mbps" in row.keys() else 0,
+            "max_connections": int(row["max_connections"] or 0) if "max_connections" in row.keys() else 0,
+            "last_seen_short": last_seen[:16] if last_seen else "",
+        }
+
+    def _agent_node() -> sqlite3.Row | None:
+        token = (request.headers.get("X-Node-Token") or "").strip()
+        if not token or len(token) > 200:
+            return None
+        digest = hashlib.sha256(token.encode()).hexdigest()
+        row = get_db().execute("SELECT * FROM nodes WHERE token_hash = ?", (digest,)).fetchone()
+        if row is not None:
+            try:
+                if row["token_expires_at"]:
+                    exp = parse_utc(str(row["token_expires_at"]))
+                    if exp is not None and exp <= datetime.now(timezone.utc):
+                        return None
+            except Exception:
+                pass
+        return row
+
+    @app.get("/")
+    @login_required
+    def overview() -> str:
+        user = current_user()
+        connection = get_db()
+        usage = monthly_usage(connection, user)
+        bonus, packages = package_breakdown(connection, user, usage)
+        base_quota = int(user["monthly_quota_bytes"] or 0)
+        cycle_total = base_quota + bonus if base_quota else bonus
+        remaining = max(0, cycle_total - usage) if cycle_total else 0
+        used_percent = min(100.0, usage * 100.0 / cycle_total) if cycle_total else 0.0
+        start = monthly_cycle_start(user)
+        end = monthly_cycle_end(user)
+        days_left = max(0, math.ceil((end - datetime.now(timezone.utc)).total_seconds() / 86400))
+        rule_count = int(connection.execute("SELECT COUNT(*) FROM forward_rules WHERE owner_id = ?", (user["id"],)).fetchone()[0])
+        max_rules = int(user["max_rules"] or 0)
+        expiry = None
+        try:
+            expiry = parse_utc(user["expires_at"]) if user["expires_at"] else None
+        except Exception:
+            expiry = None
+        now_dt = datetime.now(timezone.utc)
+        future_cycles = 0
+        future_quota = 0
+        if expiry and expiry > end and base_quota:
+            cursor = end
+            while future_cycles < 1200:
+                next_end = monthly_cycle_end(user, cursor + timedelta(seconds=1))
+                if next_end > expiry:
+                    break
+                future_cycles += 1
+                future_quota += base_quota
+                cursor = next_end
+        current_ids = {int(p["id"]) for p in packages}
+        other_pkg_remaining = 0
+        other_packages = []
+        for prow in connection.execute("SELECT * FROM traffic_packages WHERE owner_id = ?", (user["id"],)).fetchall():
+            if int(prow["id"]) in current_ids:
+                continue
+            try:
+                pexp = parse_utc(prow["expires_at"]) if prow["expires_at"] else None
+            except Exception:
+                pexp = None
+            if pexp is not None and pexp <= now_dt:
+                continue
+            other_pkg_remaining += int(prow["bytes"])
+            other_packages.append({"id": int(prow["id"]), "label": human_bytes(int(prow["bytes"])), "bytes": int(prow["bytes"]), "expires_at": prow["expires_at"], "note": prow["note"], "created_at": prow["created_at"]})
+        cur_pkg_remaining = 0
+        for pkg_item in packages:
+            try:
+                cur_pkg_remaining += max(0, int(pkg_item["bytes"]) - int(pkg_item["used"]))
+            except Exception:
+                pass
+        total_pkg_remaining = cur_pkg_remaining + other_pkg_remaining
+        available_total = remaining + future_quota + other_pkg_remaining
+        _life = connection.execute("SELECT COALESCE(SUM(inbound_bytes + outbound_bytes), 0) AS s FROM rule_totals WHERE owner_id = ?", (user["id"],)).fetchone()
+        lifetime_used = int(_life["s"] or 0)
+        ov = {
+            "available_label": f"{available_total / 1073741824:.2f} GB",
+            "lifetime_label": f"{lifetime_used / 1073741824:.2f} GB",
+            "available_future_cycles": future_cycles,
+            "available_future_label": f"{future_quota / 1073741824:.2f} GB",
+            "available_pkg_label": f"{total_pkg_remaining / 1073741824:.2f} GB",
+            "remaining_label": human_bytes(remaining),
+            "used_label": human_bytes(usage),
+            "used_percent": round(used_percent, 1),
+            "used_percent_text": f"{used_percent:.0f}",
+            "cycle_total_label": human_bytes(cycle_total),
+            "base_quota_label": human_bytes(base_quota) if base_quota else "不限",
+            "bonus_bytes": bonus,
+            "bonus_label": human_bytes(bonus),
+            "package_count": len(packages),
+            "cycle_start_label": start.astimezone(PANEL_TIMEZONE).strftime("%Y/%m/%d %H:%M"),
+            "cycle_end_label": end.astimezone(PANEL_TIMEZONE).strftime("%Y/%m/%d %H:%M"),
+            "days_left": days_left,
+            "rule_count": rule_count,
+            "rule_left": max(0, max_rules - rule_count) if max_rules else 0,
+            "rule_percent": round(min(100.0, rule_count * 100.0 / max_rules), 1) if max_rules else 0,
+        }
+        try:
+            status = NftManager(app.config["FORWARD_CONFIG"], app.config["MAIN_CONFIG"], app.config["SYSCTL_CONFIG"]).status()
+        except Exception as exc:
+            status = {"nft_available": False, "nft_table_loaded": False, "ip_forward": False, "firewall_available": False, "firewall": f"检测失败：{exc}"}
+        past_packages = connection.execute("SELECT * FROM traffic_packages WHERE owner_id = ? AND expires_at <= ? ORDER BY id DESC LIMIT 6", (user["id"], now())).fetchall()
+        return render_template("overview.html", **page_context(ov=ov, status=status, packages=packages, other_packages=other_packages, past_packages=past_packages))
+
+    @app.get("/rules")
+    @login_required
+    def rules_page() -> str:
+        user = current_user()
+        connection = get_db()
+        rules = connection.execute(
+            "SELECT r.*, u.username AS owner_name, u.identity_id AS owner_identity_id FROM forward_rules r JOIN users u ON u.id = r.owner_id WHERE r.owner_id = ? ORDER BY r.listen_port",
+            (user["id"],),
+        ).fetchall()
+        conn_tcp, conn_udp = _conn_summary(connection, int(user["id"]))
+        return render_template("rules.html", **page_context(
+            rules=rules, owners=[], show_owner_selector=False, rule_totals=_rule_totals_map(connection), nodes_map=_visible_nodes_map(connection, user),
+            stats_map=_stats_map(connection), conn_tcp=conn_tcp, conn_udp=conn_udp,
+            port_ranges=_port_ranges_for_user(connection, user),
+        ))
+
+    @app.get("/admin/overview")
+    @admin_required
+    def admin_overview() -> str:
+        connection = get_db()
+        now_dt = datetime.now(timezone.utc)
+        day = now_dt.astimezone(PANEL_TIMEZONE).strftime("%Y-%m-%d")
+        users = connection.execute("SELECT * FROM users ORDER BY id").fetchall()
+        nodes = connection.execute("SELECT * FROM nodes ORDER BY id").fetchall()
+        node_rows = []
+        online_nodes = 0
+        for n in nodes:
+            online = False
+            try:
+                if n["last_seen"]:
+                    online = (now_dt - parse_utc(str(n["last_seen"]))).total_seconds() < 90
+            except Exception:
+                online = False
+            if online:
+                online_nodes += 1
+            rc = connection.execute("SELECT COUNT(*) FROM forward_rules WHERE node_id = ?", (int(n["id"]),)).fetchone()[0]
+            node_rows.append({"id": int(n["id"]), "name": n["name"], "online": online, "rules": int(rc), "multiplier": float(n["multiplier"] or 1), "address": n["display_ip"] or n["address"] or ""})
+        total_rules = connection.execute("SELECT COUNT(*) FROM forward_rules").fetchone()[0]
+        active_rules = connection.execute("SELECT COUNT(*) FROM forward_rules WHERE paused_reason = ''").fetchone()[0]
+        total_in, total_out = connection.execute("SELECT COALESCE(SUM(inbound_bytes),0), COALESCE(SUM(outbound_bytes),0) FROM rule_totals").fetchone()
+        today_node = connection.execute("SELECT COALESCE(SUM(bytes),0) FROM node_rule_daily WHERE day = ?", (day,)).fetchone()[0]
+        today_bucket = connection.execute("SELECT COALESCE(SUM(inbound_bytes + outbound_bytes),0) FROM traffic_buckets WHERE substr(bucket_at,1,10) = ?", (day,)).fetchone()[0]
+        user_rows = []
+        for u in users:
+            uid = int(u["id"])
+            rc = connection.execute("SELECT COUNT(*) FROM forward_rules WHERE owner_id = ?", (uid,)).fetchone()[0]
+            tot = connection.execute("SELECT COALESCE(SUM(inbound_bytes + outbound_bytes),0) FROM rule_totals WHERE owner_id = ?", (uid,)).fetchone()[0]
+            conns = connection.execute("SELECT COALESCE(SUM(s.conn_tcp + s.conn_udp),0) FROM node_rule_stats s JOIN forward_rules r ON r.node_id = s.node_id AND r.listen_port = s.listen_port WHERE r.owner_id = ?", (uid,)).fetchone()[0]
+            tday = connection.execute("SELECT COALESCE(SUM(d.bytes),0) FROM node_rule_daily d JOIN forward_rules r ON r.node_id = d.node_id AND r.listen_port = d.listen_port WHERE r.owner_id = ? AND d.day = ?", (uid, day)).fetchone()[0]
+            usage = monthly_usage(connection, u)
+            quota = int(u["monthly_quota_bytes"] or 0)
+            user_rows.append({"username": u["username"], "identity_id": u["identity_id"], "role": u["role"], "active": int(u["active"]), "rules": int(rc), "max_rules": int(u["max_rules"] or 0), "total_label": human_bytes(int(tot)), "today_label": human_bytes(int(tday)), "usage_label": human_bytes(int(usage)), "quota_label": human_bytes(quota) if quota else "不限", "conns": int(conns), "expires_at": format_expiry(u["expires_at"]), "id": uid, "total_bytes": int(tot)})
+        summary = {"users": len(users), "users_active": sum(1 for u in users if int(u["active"])), "rules": int(total_rules), "rules_active": int(active_rules), "nodes": len(nodes), "nodes_online": online_nodes, "total_label": human_bytes(int(total_in) + int(total_out)), "today_label": human_bytes(int(today_node) + int(today_bucket)), "conns": sum(r["conns"] for r in user_rows)}
+        trend_rows = connection.execute("SELECT substr(bucket_at,1,13) AS h, SUM(inbound_bytes + outbound_bytes) AS b FROM traffic_buckets WHERE bucket_at >= ? GROUP BY h ORDER BY h", ((now_dt - timedelta(hours=24)).strftime(UTC_TIME_FORMAT),)).fetchall()
+        trend = [[str(r["h"])[-2:] + ":00", int(r["b"] or 0)] for r in trend_rows]
+        share = [[r["username"], int(r["total_bytes"])] for r in user_rows]
+        try:
+            _aux = connection.execute("SELECT COALESCE(SUM(in_bps),0), COALESCE(SUM(out_bps),0) FROM node_rule_stats").fetchone()
+            _rx, _tx = float(_aux[0] or 0), float(_aux[1] or 0)
+        except Exception:
+            _rx = _tx = 0.0
+        def _sum_since(hours):
+            cutoff = (now_dt - timedelta(hours=hours)).strftime(UTC_TIME_FORMAT)
+            return int(connection.execute("SELECT COALESCE(SUM(inbound_bytes + outbound_bytes),0) FROM traffic_buckets WHERE bucket_at >= ?", (cutoff,)).fetchone()[0])
+        _tc = connection.execute("SELECT COALESCE(SUM(conn_tcp),0), COALESCE(SUM(conn_udp),0) FROM node_rule_stats").fetchone()
+        extra = {"tcp": int(_tc[0] or 0), "udp": int(_tc[1] or 0), "rx": human_bytes(int(_rx)) + "/s", "tx": human_bytes(int(_tx)) + "/s",
+                 "win24": human_bytes(_sum_since(24)), "win7d": human_bytes(_sum_since(24 * 7)), "win30d": human_bytes(_sum_since(24 * 30)),
+                 "top_conn": [dict(x) for x in connection.execute("SELECT u.username, r.listen_port, r.note, s.conn_tcp, s.conn_udp FROM node_rule_stats s JOIN forward_rules r ON r.node_id = s.node_id AND r.listen_port = s.listen_port JOIN users u ON u.id = r.owner_id ORDER BY (s.conn_tcp + s.conn_udp) DESC LIMIT 5").fetchall()]}
+        tab = request.args.get("tab", "overview")
+        if tab not in {"overview", "bandwidth", "traffic", "connections"}:
+            tab = "overview"
+        return render_template("admin_overview.html", **page_context(summary=summary, user_rows=user_rows, node_rows=node_rows, trend=trend, share=share, extra=extra, tab=tab))
+
+    @app.get("/api/admin/nodes_live")
+    @admin_required
+    def admin_nodes_live() -> Any:
+        connection = get_db()
+        now_dt = datetime.now(timezone.utc)
+        out = {}
+        for row in connection.execute("SELECT * FROM nodes ORDER BY id").fetchall():
+            nid = int(row["id"])
+            st = connection.execute("SELECT COALESCE(SUM(conn_tcp),0) + COALESCE(SUM(conn_udp),0) AS c, COALESCE(SUM(out_bps),0) AS up, COALESCE(SUM(in_bps),0) AS down FROM node_rule_stats WHERE node_id = ?", (nid,)).fetchone()
+            dr = connection.execute("SELECT COALESCE(SUM(bytes),0) FROM node_rule_daily WHERE node_id = ?", (nid,)).fetchone()
+            try:
+                metrics = json.loads(row["metrics"] or "{}")
+            except Exception:
+                metrics = {}
+            online = False
+            try:
+                if row["last_seen"]:
+                    online = (now_dt - parse_utc(str(row["last_seen"]))).total_seconds() < 90
+            except Exception:
+                pass
+            out[str(nid)] = {"conn": int(st["c"] or 0), "up": float(st["up"] or 0), "down": float(st["down"] or 0), "total": int(dr[0] or 0),
+                             "cpu": metrics.get("cpu_pct"), "mem": metrics.get("mem_pct"), "disk": metrics.get("disk_pct"),
+                             "tcp_conns": metrics.get("tcp_conns"), "udp_conns": metrics.get("udp_conns"), "load": metrics.get("load"), "online": online}
+        return jsonify({"nodes": out, "ts": now()})
+
+    @app.get("/api/admin/overview_live")
+    @admin_required
+    def admin_overview_live() -> Any:
+        connection = get_db()
+        now_dt = datetime.now(timezone.utc)
+        day = now_dt.astimezone(PANEL_TIMEZONE).strftime("%Y-%m-%d")
+        users = connection.execute("SELECT * FROM users ORDER BY id").fetchall()
+        out = {}
+        conns_total = 0
+        for u in users:
+            uid = int(u["id"])
+            conns = connection.execute("SELECT COALESCE(SUM(s.conn_tcp + s.conn_udp),0) FROM node_rule_stats s JOIN forward_rules r ON r.node_id = s.node_id AND r.listen_port = s.listen_port WHERE r.owner_id = ?", (uid,)).fetchone()[0]
+            tday = connection.execute("SELECT COALESCE(SUM(d.bytes),0) FROM node_rule_daily d JOIN forward_rules r ON r.node_id = d.node_id AND r.listen_port = d.listen_port WHERE r.owner_id = ? AND d.day = ?", (uid, day)).fetchone()[0]
+            usage = monthly_usage(connection, u)
+            _rc = connection.execute("SELECT COUNT(*) FROM forward_rules WHERE owner_id = ?", (uid,)).fetchone()[0]
+            out[str(uid)] = {"conns": int(conns), "today": human_bytes(int(tday)), "usage": human_bytes(int(usage)), "rules": int(_rc), "max_rules": int(u["max_rules"] or 0)}
+            conns_total += int(conns)
+        today_node = connection.execute("SELECT COALESCE(SUM(bytes),0) FROM node_rule_daily WHERE day = ?", (day,)).fetchone()[0]
+        today_bucket = connection.execute("SELECT COALESCE(SUM(inbound_bytes + outbound_bytes),0) FROM traffic_buckets WHERE substr(bucket_at,1,10) = ?", (day,)).fetchone()[0]
+        total = connection.execute("SELECT COALESCE(SUM(inbound_bytes + outbound_bytes),0) FROM rule_totals").fetchone()[0]
+        try:
+            _aux = connection.execute("SELECT COALESCE(SUM(in_bps),0), COALESCE(SUM(out_bps),0) FROM node_rule_stats").fetchone()
+            _rx, _tx = float(_aux[0] or 0), float(_aux[1] or 0)
+        except Exception:
+            _rx = _tx = 0.0
+        nodes_out = {}
+        for _n in connection.execute("SELECT id, last_seen FROM nodes ORDER BY id").fetchall():
+            _nid = int(_n["id"])
+            _online = False
+            try:
+                if _n["last_seen"]:
+                    _online = (now_dt - parse_utc(str(_n["last_seen"]))).total_seconds() < 90
+            except Exception:
+                pass
+            _nrc = connection.execute("SELECT COUNT(*) FROM forward_rules WHERE node_id = ?", (_nid,)).fetchone()[0]
+            nodes_out[str(_nid)] = {"online": _online, "rules": int(_nrc)}
+        _su = connection.execute("SELECT COUNT(*) AS n, COALESCE(SUM(active),0) AS a FROM users").fetchone()
+        _sr = connection.execute("SELECT COUNT(*) AS n, COALESCE(SUM(CASE WHEN paused_reason = '' THEN 1 ELSE 0 END),0) AS a FROM forward_rules").fetchone()
+        _sn = int(connection.execute("SELECT COUNT(*) FROM nodes").fetchone()[0] or 0)
+        _sn_on = sum(1 for _v in nodes_out.values() if _v.get("online"))
+        return jsonify({"users": out, "nodes": nodes_out, "summary": {"users": int(_su["n"] or 0), "users_active": int(_su["a"] or 0), "rules": int(_sr["n"] or 0), "rules_active": int(_sr["a"] or 0), "nodes": _sn, "nodes_online": _sn_on, "conns": conns_total, "today": human_bytes(int(today_node) + int(today_bucket)), "total": human_bytes(int(total)), "rx": human_bytes(int(_rx)) + "/s", "tx": human_bytes(int(_tx)) + "/s", "tcp": int(connection.execute("SELECT COALESCE(SUM(conn_tcp),0) FROM node_rule_stats").fetchone()[0] or 0), "udp": int(connection.execute("SELECT COALESCE(SUM(conn_udp),0) FROM node_rule_stats").fetchone()[0] or 0)}, "ts": now()})
+
+    @app.get("/admin/rules")
+    @admin_required
+    def admin_rules() -> str:
+        connection = get_db()
+        rules = connection.execute(
+            "SELECT r.*, u.username AS owner_name, u.identity_id AS owner_identity_id FROM forward_rules r JOIN users u ON u.id = r.owner_id ORDER BY r.listen_port"
+        ).fetchall()
+        owners = connection.execute("SELECT id, identity_id, username FROM users WHERE active = 1 ORDER BY username").fetchall()
+        conn_tcp, conn_udp = _conn_summary(connection, None)
+        return render_template("admin_rules.html", **page_context(
+            rules=rules, owners=owners, show_owner_selector=True, rule_totals=_rule_totals_map(connection), nodes_map=_nodes_map(connection), admin_view=True,
+            stats_map=_stats_map(connection), conn_tcp=conn_tcp, conn_udp=conn_udp,
+        ))
+
+    @app.get("/nodes")
+    @login_required
+    def nodes_page() -> str:
+        connection = get_db()
+        nodes = [_node_view(row) for row in connection.execute("SELECT * FROM nodes ORDER BY id").fetchall()]
+        _nuser = current_user()
+        if _nuser is not None:
+            _allowed = {int(r["node_id"]) for r in connection.execute("SELECT node_id FROM node_assignments WHERE user_id = ?", (_nuser["id"],)).fetchall()}
+            nodes = [n for n in nodes if int(n["id"]) in _allowed]
+        for _n in nodes:
+            try:
+                _uid = int(_nuser["id"]) if _nuser is not None else 0
+                _st = connection.execute("SELECT COALESCE(SUM(s.conn_tcp),0) AS t, COALESCE(SUM(s.conn_udp),0) AS u FROM node_rule_stats s JOIN forward_rules r ON r.node_id=s.node_id AND r.listen_port=s.listen_port WHERE s.node_id = ? AND r.owner_id = ?", (int(_n["id"]), _uid)).fetchone()
+                _n["conn_tcp"], _n["conn_udp"] = int(_st["t"]), int(_st["u"])
+                _dr = connection.execute("SELECT COALESCE(SUM(d.bytes),0) AS s FROM node_rule_daily d JOIN forward_rules r ON r.node_id=d.node_id AND r.listen_port=d.listen_port WHERE d.node_id = ? AND r.owner_id = ?", (int(_n["id"]), _uid)).fetchone()
+                _n["total_bytes"] = int(_dr["s"] or 0)
+                _rt = connection.execute("SELECT COALESCE(SUM(s.out_bps),0) AS up, COALESCE(SUM(s.in_bps),0) AS down, MIN(s.latency_ms) AS lat FROM node_rule_stats s JOIN forward_rules r ON r.node_id=s.node_id AND r.listen_port=s.listen_port WHERE s.node_id = ? AND r.owner_id = ?", (int(_n["id"]), _uid)).fetchone()
+                _n["rate_up"], _n["rate_down"], _n["min_latency"] = float(_rt["up"] or 0), float(_rt["down"] or 0), _rt["lat"]
+                _mm = _n.get("metrics") or {}
+                _n["throughput"] = float(_mm.get("net_tx_bps") or 0) + float(_mm.get("net_rx_bps") or 0)
+            except Exception:
+                _n["conn_tcp"] = _n["conn_udp"] = _n["total_bytes"] = 0
+                _n["rate_up"] = _n["rate_down"] = _n["throughput"] = 0.0
+                _n["min_latency"] = None
+        manager = NftManager(app.config["FORWARD_CONFIG"], app.config["MAIN_CONFIG"], app.config["SYSCTL_CONFIG"])
+        try:
+            nft_loaded = bool(manager.status().get("nft_table_loaded"))
+        except NftOperationError:
+            nft_loaded = False
+        try:
+            local_ip = manager.local_ipv4()
+        except Exception:
+            local_ip = "127.0.0.1"
+        local_kernel = ""
+        local_mem_pct = None
+        try:
+            import platform as _platform
+            local_kernel = _platform.release()
+        except Exception:
+            local_kernel = ""
+        try:
+            with open("/proc/meminfo") as fh:
+                meminfo = {}
+                for line in fh:
+                    key, _, rest = line.partition(":")
+                    meminfo[key] = rest.strip()
+            total_kb = int(meminfo.get("MemTotal", "0 kB").split()[0])
+            avail_kb = int(meminfo.get("MemAvailable", meminfo.get("MemFree", "0 kB")).split()[0])
+            if total_kb:
+                local_mem_pct = int(round((total_kb - avail_kb) * 100.0 / total_kb))
+        except Exception:
+            local_mem_pct = None
+        local_node = {
+            "name": "本机节点", "hostname": socket.gethostname(), "address": local_ip,
+            "nft_loaded": nft_loaded, "kernel": local_kernel, "mem_pct": local_mem_pct,
+        }
+        return render_template("nodes.html", **page_context(nodes=nodes, local_node=local_node, port_ranges=_port_ranges_for_user(connection, _nuser)))
+
+    @app.get("/packages")
+    @login_required
+    def packages_page() -> str:
+        user = current_user()
+        connection = get_db()
+        usage = monthly_usage(connection, user)
+        _bonus, items = package_breakdown(connection, user, usage)
+        cards = []
+        for item in items:
+            size = max(1, int(item["bytes"]))
+            card = dict(item)
+            card["percent"] = round(min(100.0, int(item["used"]) * 100.0 / size), 1)
+            card["remaining_label"] = human_bytes(max(0, int(item["bytes"]) - int(item["used"])))
+            cards.append(card)
+        history = connection.execute("SELECT * FROM traffic_packages WHERE owner_id = ? ORDER BY id DESC", (user["id"],)).fetchall()
+        return render_template("packages.html", **page_context(items=cards, history=history))
+
+    @app.get("/audit")
+    @login_required
+    def audit() -> str:
+        user = current_user()
+        events = get_db().execute(
+            "SELECT a.*, COALESCE(u.username, '系统/已删除用户') AS actor_name FROM audit_events a LEFT JOIN users u ON u.id = a.actor_id WHERE a.actor_id = ? ORDER BY a.id DESC LIMIT 300",
+            (user["id"],),
+        ).fetchall()
+        return render_template("audit.html", **page_context(
+            events=events, scope_title="操作审计", scope_eyebrow="ACCOUNT · AUDIT", scope_desc="只显示你自己的操作记录",
+        ))
+
+    @app.get("/admin/audit")
+    @admin_required
+    def admin_audit() -> str:
+        events = get_db().execute(
+            "SELECT a.*, COALESCE(u.username, '系统/已删除用户') AS actor_name FROM audit_events a LEFT JOIN users u ON u.id = a.actor_id ORDER BY a.id DESC LIMIT 300"
+        ).fetchall()
+        return render_template("audit.html", **page_context(
+            events=events, scope_title="全站审计", scope_eyebrow="ADMIN · AUDIT", scope_desc="全站所有用户的操作记录",
+        ))
+
+    @app.get("/admin/nodes")
+    @admin_required
+    def admin_nodes() -> str:
+        connection = get_db()
+        nodes = []
+        for row in connection.execute("SELECT * FROM nodes ORDER BY id").fetchall():
+            view = _node_view(row)
+            try:
+                view["display_ip"] = row["display_ip"]
+                view["port_min"] = int(row["port_min"] or 0)
+                view["port_max"] = int(row["port_max"] or 0)
+                view["multiplier"] = float(row["multiplier"] or 1)
+                view["rate_limit_mbps"] = int(row["rate_limit_mbps"] or 0)
+                view["max_connections"] = int(row["max_connections"] or 0)
+                view["metrics"] = json.loads(row["metrics"] or "{}")
+            except Exception:
+                view["metrics"] = {}
+            try:
+                _st = connection.execute("SELECT COALESCE(SUM(conn_tcp),0) AS t, COALESCE(SUM(conn_udp),0) AS u, COALESCE(SUM(out_bps),0) AS up, COALESCE(SUM(in_bps),0) AS down FROM node_rule_stats WHERE node_id = ?", (int(row["id"]),)).fetchone()
+                view["conn"] = int(_st["t"] or 0) + int(_st["u"] or 0)
+                view["rate_up"] = float(_st["up"] or 0)
+                view["rate_down"] = float(_st["down"] or 0)
+                _dr = connection.execute("SELECT COALESCE(SUM(bytes),0) AS s FROM node_rule_daily WHERE node_id = ?", (int(row["id"]),)).fetchone()
+                view["total_bytes"] = int(_dr["s"] or 0)
+                _ac = connection.execute("SELECT COUNT(*) FROM node_assignments WHERE node_id = ?", (int(row["id"]),)).fetchone()[0]
+                _pmn = int(row["port_min"] or 0)
+                _pmx = int(row["port_max"] or 0)
+                view["port_summary"] = (("%d–%d" % (_pmn, _pmx)) if (_pmn and _pmx) else "不限")
+            except Exception:
+                view["conn"] = 0; view["rate_up"] = view["rate_down"] = 0.0; view["total_bytes"] = 0; view["port_summary"] = "未分配"
+            nodes.append(view)
+        assignments = connection.execute("SELECT a.*, u.username FROM node_assignments a JOIN users u ON u.id = a.user_id ORDER BY a.node_id, u.username").fetchall()
+        users = connection.execute("SELECT id, username FROM users ORDER BY username").fetchall()
+        new_command = session.get("new_node_command")
+        new_node_name = session.get("new_node_name")
+        new_node_id = session.get("new_node_id")
+        new_command_expires_at = None
+        if new_command:
+            exp_dt = parse_utc(str(session.get("new_node_expires_at") or ""))
+            if exp_dt is not None and exp_dt > datetime.now(timezone.utc):
+                new_command_expires_at = int(exp_dt.timestamp())
+            else:
+                new_command = new_node_name = new_node_id = None
+                session.pop("new_node_command", None)
+                session.pop("new_node_name", None)
+                session.pop("new_node_id", None)
+                session.pop("new_node_expires_at", None)
+                flash("安装授权已过期（10 分钟有效），请点击「接入设置」重新生成。", "error")
+        return render_template("admin_nodes.html", **page_context(nodes=nodes, assignments=assignments, users=users, new_command=new_command, new_node_name=new_node_name, new_node_id=new_node_id, new_command_expires_at=new_command_expires_at))
+
+    @app.post("/admin/nodes/<int:node_id>/edit")
+    @admin_required
+    def admin_node_edit(node_id: int) -> Any:
+        require_csrf()
+        connection = get_db()
+        if connection.execute("SELECT 1 FROM nodes WHERE id = ?", (node_id,)).fetchone() is None:
+            abort(404)
+        name = str(request.form.get("name", "")).strip()[:60] or f"node-{node_id}"
+        region = str(request.form.get("region", "")).strip()[:60]
+        display_ip = str(request.form.get("display_ip", "")).strip()[:64]
+        try:
+            multiplier = max(0.01, min(100.0, float(request.form.get("multiplier", "1") or "1")))
+        except ValueError:
+            multiplier = 1.0
+        try:
+            rate = parse_bounded_int(request.form.get("rate_limit_mbps", "0") or "0", "限速", 0, 100000)
+            maxconn = parse_bounded_int(request.form.get("max_connections", "0") or "0", "最大连接数", 0, 10000000)
+        except Exception as exc:
+            flash(str(exc), "error")
+            return redirect(url_for("admin_nodes"))
+        try:
+            port_min = parse_bounded_int((request.form.get("port_min") or "0").strip() or "0", "可用端口起始", 0, 65535)
+            port_max = parse_bounded_int((request.form.get("port_max") or "0").strip() or "0", "可用端口结束", 0, 65535)
+        except Exception as exc:
+            flash(str(exc), "error")
+            return redirect(url_for("admin_nodes"))
+        if (port_min == 0) != (port_max == 0):
+            flash("可用端口范围需同时填写起始与结束，或都留空表示不限。", "error")
+            return redirect(url_for("admin_nodes"))
+        if port_min and port_max:
+            if port_min > port_max:
+                flash("可用端口起始不能大于结束。", "error")
+                return redirect(url_for("admin_nodes"))
+            bad = connection.execute("SELECT a.port_start, a.port_end, u.username FROM node_assignments a JOIN users u ON u.id=a.user_id WHERE a.node_id=? AND (a.port_start < ? OR a.port_end > ?)", (node_id, port_min, port_max)).fetchall()
+            if bad:
+                names = "、".join("%s（%s–%s）" % (b["username"], b["port_start"], b["port_end"]) for b in bad)
+                flash("以下已分配用户的端口超出新的可用端口范围 %s–%s，请先调整或取消分配：%s" % (port_min, port_max, names), "error")
+                return redirect(url_for("admin_nodes"))
+        connection.execute("UPDATE nodes SET name=?, region=?, display_ip=?, multiplier=?, rate_limit_mbps=?, max_connections=?, port_min=?, port_max=? WHERE id=?", (name, region, display_ip, multiplier, rate, maxconn, port_min, port_max, node_id))
+        add_audit("node_edit", name, f"id={node_id}; display_ip={display_ip}; multiplier={multiplier}; rate={rate}; maxconn={maxconn}; ports={port_min or 0}-{port_max or 0}")
+        connection.commit()
+        flash("节点信息已更新。", "success")
+        return redirect(url_for("admin_nodes"))
+
+    @app.post("/admin/nodes/<int:node_id>/assign")
+    @admin_required
+    def admin_node_assign(node_id: int) -> Any:
+        require_csrf()
+        connection = get_db()
+        node_row = connection.execute("SELECT * FROM nodes WHERE id = ?", (node_id,)).fetchone()
+        if node_row is None:
+            abort(404)
+        try:
+            user_id = parse_bounded_int(request.form.get("user_id"), "用户", 1, 2 ** 63 - 1)
+            if connection.execute("SELECT 1 FROM users WHERE id = ?", (user_id,)).fetchone() is None:
+                raise NftOperationError("用户不存在。")
+            port_start = NftManager.validate_port(request.form.get("port_start", ""))
+            port_end = NftManager.validate_port(request.form.get("port_end", ""))
+            if port_start > port_end:
+                raise NftOperationError("端口段起始不能大于结束。")
+            _pmin = int(node_row["port_min"] or 0)
+            _pmax = int(node_row["port_max"] or 0)
+            if _pmin and _pmax and (port_start < _pmin or port_end > _pmax):
+                raise NftOperationError(f"端口范围必须在节点可用端口 {_pmin}–{_pmax} 内。")
+        except Exception as exc:
+            flash(str(exc), "error")
+            return redirect(url_for("admin_nodes"))
+        connection.execute("INSERT INTO node_assignments(node_id, user_id, port_start, port_end, created_at) VALUES (?,?,?,?,?) ON CONFLICT(node_id, user_id) DO UPDATE SET port_start=excluded.port_start, port_end=excluded.port_end", (node_id, user_id, port_start, port_end, now()))
+        add_audit("node_assign", str(node_id), f"user_id={user_id}; ports={port_start}-{port_end}")
+        connection.commit()
+        flash("节点分配已保存。", "success")
+        return redirect(url_for("admin_nodes"))
+
+    @app.post("/admin/nodes/<int:node_id>/assign/<int:assignment_id>/delete")
+    @admin_required
+    def admin_node_unassign(node_id: int, assignment_id: int) -> Any:
+        require_csrf()
+        connection = get_db()
+        connection.execute("DELETE FROM node_assignments WHERE id = ? AND node_id = ?", (assignment_id, node_id))
+        add_audit("node_unassign", str(node_id), f"assignment_id={assignment_id}")
+        connection.commit()
+        flash("已取消该用户的节点分配。", "success")
+        return redirect(url_for("admin_nodes"))
+
+    @app.post("/admin/nodes/<int:node_id>/test")
+    @admin_required
+    def admin_node_test(node_id: int) -> Any:
+        require_csrf()
+        connection = get_db()
+        row = connection.execute("SELECT * FROM nodes WHERE id = ?", (node_id,)).fetchone()
+        if row is None:
+            abort(404)
+        ok = False
+        age = None
+        try:
+            last = str(row["last_seen"] or "")
+            ts = parse_utc(last) if last else None
+            if ts is not None:
+                age = int((datetime.now(timezone.utc) - ts).total_seconds())
+                ok = age < 90
+        except Exception:
+            ok = False
+        add_audit("node_test", row["name"], f"id={node_id}; ok={ok}; age={age}")
+        connection.commit()
+        if ok:
+            flash(f"连通性正常：{row['name']} 最近心跳 {age} 秒前，Agent 在线。", "success")
+        else:
+            flash(f"连通性失败：{row['name']} 最近心跳 {'未知' if age is None else str(age) + ' 秒前'}，Agent 不在线。", "error")
+        return redirect(url_for("admin_nodes"))
+
+    @app.get("/agent/uninstall.sh")
+    def agent_uninstall_script() -> Any:
+        script = "#!/usr/bin/env bash\nset -e\nsystemctl disable --now mochi-agent 2>/dev/null || true\nrm -f /etc/systemd/system/mochi-agent.service /usr/local/sbin/mochi-agent.py\nrm -rf /etc/mochi-agent\nsystemctl daemon-reload\nnft delete table ip port_forward 2>/dev/null || true\necho 'mochi-agent removed'\n"
+        response = app.response_class(script, mimetype="text/x-shellscript")
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.post("/admin/nodes")
+    @admin_required
+    def admin_nodes_create() -> Any:
+        require_csrf()
+        name = (request.form.get("name") or "").strip()[:40]
+        region = (request.form.get("region") or "").strip()[:60]
+        if not name:
+            flash("请填写节点名称。", "error")
+            return redirect(url_for("admin_nodes"))
+        token = secrets.token_urlsafe(32)
+        connection = get_db()
+        expires_at = (datetime.now(timezone.utc) + timedelta(minutes=10)).strftime(UTC_TIME_FORMAT)
+        connection.execute(
+            "INSERT INTO nodes (name, region, token_hash, status, created_at, token_expires_at) VALUES (?, ?, ?, 'pending', ?, ?)",
+            (name, region, hashlib.sha256(token.encode()).hexdigest(), now(), expires_at),
+        )
+        add_audit("node_create", name, f"region={region}")
+        connection.commit()
+        base_url = request.host_url.rstrip("/")
+        command = (
+            f"curl -fsSL {base_url}/agent/install.sh -o /tmp/mochi-agent.sh && "
+            f"sudo bash /tmp/mochi-agent.sh --panel {base_url} --token {token}"
+        )
+        new_id = int(connection.execute("SELECT id FROM nodes WHERE token_hash = ?", (hashlib.sha256(token.encode()).hexdigest(),)).fetchone()[0])
+        session["new_node_command"] = command
+        session["new_node_name"] = name
+        session["new_node_id"] = new_id
+        session["new_node_expires_at"] = expires_at
+        flash(f"节点「{name}」已创建，安装命令已生成（仅显示这一次，请立即复制）。", "success")
+        return redirect(url_for("admin_nodes"))
+
+    @app.post("/admin/nodes/<int:node_id>/delete")
+    @admin_required
+    def admin_node_delete(node_id: int) -> Any:
+        require_csrf()
+        connection = get_db()
+        row = connection.execute("SELECT * FROM nodes WHERE id = ?", (node_id,)).fetchone()
+        if row is not None:
+            if str(request.form.get("confirm_delete") or "") != "1":
+                flash("删除节点需要先勾选确认项。", "error")
+                return redirect(url_for("admin_nodes"))
+            if (request.form.get("confirm_name") or "").strip() != str(row["name"]).strip():
+                flash("确认失败：请输入节点的完整名称后再删除。", "error")
+                return redirect(url_for("admin_nodes"))
+            try:
+                _ts = parse_utc(str(row["last_seen"] or "")) if row["last_seen"] else None
+                if _ts is not None and (datetime.now(timezone.utc) - _ts).total_seconds() < 90:
+                    flash("该节点 Agent 仍在线：请先在目标机器执行卸载命令，并用「测试连通性」确认失败后再删除。", "error")
+                    return redirect(url_for("admin_nodes"))
+            except Exception:
+                pass
+            ports = [int(x["listen_port"]) for x in connection.execute("SELECT listen_port FROM forward_rules WHERE node_id = ?", (node_id,)).fetchall()]
+            for port in ports:
+                connection.execute("DELETE FROM rule_totals WHERE listen_port = ?", (port,))
+            connection.execute("DELETE FROM node_rule_stats WHERE node_id = ?", (node_id,))
+            connection.execute("DELETE FROM node_rule_daily WHERE node_id = ?", (node_id,))
+            connection.execute("DELETE FROM node_assignments WHERE node_id = ?", (node_id,))
+            connection.execute("DELETE FROM forward_rules WHERE node_id = ?", (node_id,))
+            connection.execute("DELETE FROM nodes WHERE id = ?", (node_id,))
+            add_audit("node_delete", row["name"], f"id={node_id}; removed_rules={len(ports)}")
+            connection.commit()
+            if session.get("new_node_id") == node_id:
+                for _k in ("new_node_command", "new_node_name", "new_node_id", "new_node_expires_at"):
+                    session.pop(_k, None)
+            flash(f"节点已删除，其下 {len(ports)} 条转发规则已一并清除。", "success")
+        return redirect(url_for("admin_nodes"))
+
+    @app.get("/agent/install.sh")
+    def agent_install_script() -> Any:
+        response = app.response_class(AGENT_INSTALL_SCRIPT, mimetype="text/x-shellscript")
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    def _require_internal_agent_request() -> None:
+        if request.headers.get("X-Forwarded-For") or request.headers.get("Forwarded") or request.headers.get("X-Real-IP") or request.remote_addr not in ("127.0.0.1", "::1"):
+            abort(404)
+
+    @app.post("/api/agent/heartbeat")
+    def agent_heartbeat() -> Any:
+        _require_internal_agent_request()
+        node = _agent_node()
+        if node is None:
+            abort(401)
+        payload = request.get_json(silent=True) or {}
+        info = payload.get("info") if isinstance(payload.get("info"), dict) else {}
+        clean_info = {
+            "cpus": info.get("cpus") if isinstance(info.get("cpus"), int) else None,
+            "load": str(info.get("load", ""))[:16],
+            "mem": str(info.get("mem", ""))[:16],
+            "kernel": str(info.get("kernel", ""))[:60],
+        }
+        connection = get_db()
+        connection.execute(
+            "UPDATE nodes SET status='online', hostname=?, address=?, agent_version=?, info=?, last_seen=?, token_expires_at=NULL WHERE id=?",
+            (
+                str(payload.get("hostname", ""))[:120],
+                str(payload.get("address", ""))[:120],
+                str(payload.get("agent_version", ""))[:40],
+                json.dumps(clean_info),
+                now(),
+                int(node["id"]),
+            ),
+        )
+        connection.commit()
+        return jsonify({"ok": True, "node": int(node["id"]), "ts": now()})
+
+    @app.get("/api/agent/rules")
+    def agent_rules() -> Any:
+        _require_internal_agent_request()
+        node = _agent_node()
+        if node is None:
+            abort(401)
+        rows = get_db().execute(
+            "SELECT listen_port, destination_ip, destination_port, protocol, inbound_limit_mbps, outbound_limit_mbps, owner_id "
+            "FROM forward_rules WHERE node_id = ? AND paused_reason = '' ORDER BY listen_port",
+            (int(node["id"]),),
+        ).fetchall()
+        nft_script = ""
+        nft_error = ""
+        try:
+            import ipaddress
+            address = str(node["address"] or "").strip()
+            ipaddress.IPv4Address(address)
+            renderer = NftManager(app.config["FORWARD_CONFIG"], app.config["MAIN_CONFIG"], app.config["SYSCTL_CONFIG"])
+            renderer.local_ipv4 = lambda: address
+            rule_objects = [
+                ForwardRule(
+                    id=None,
+                    listen_port=int(row["listen_port"]),
+                    destination_ip=resolve_ipv4_cached(str(row["destination_ip"])),
+                    destination_port=int(row["destination_port"]),
+                    protocol=str(row["protocol"] or "both"),
+                    owner_id=row["owner_id"],
+                    inbound_limit_mbps=int(row["inbound_limit_mbps"] or 0),
+                    outbound_limit_mbps=int(row["outbound_limit_mbps"] or 0),
+                )
+                for row in rows
+            ]
+            nft_script = renderer._render_config(rule_objects)
+        except Exception as exc:
+            nft_error = str(exc)
+        return jsonify({
+            "node": int(node["id"]),
+            "rules": [dict(row) for row in rows],
+            "nft": nft_script,
+            "nft_error": nft_error,
+            "nft_sha256": hashlib.sha256(nft_script.encode()).hexdigest() if nft_script else "",
+            "ts": now(),
+        })
+
+    @app.post("/api/agent/report")
+    def agent_report() -> Any:
+        _require_internal_agent_request()
+        node = _agent_node()
+        if node is None:
+            abort(401)
+        payload = request.get_json(silent=True) or {}
+        node_id = int(node["id"])
+        multiplier = float(node["multiplier"] or 1)
+        connection = get_db()
+        ts = now()
+        now_dt = datetime.now(timezone.utc)
+        system = payload.get("system") if isinstance(payload.get("system"), dict) else {}
+        clean_system = {k: system.get(k) for k in ("cpu_pct", "mem_pct", "disk_pct", "disk_used", "disk_total", "load", "uptime", "net_rx_bps", "net_tx_bps", "mem_used", "mem_total", "cpus", "tcp_conns", "udp_conns")}
+        connection.execute("UPDATE nodes SET metrics = ? WHERE id = ?", (json.dumps(clean_system), node_id))
+        rules_by_port = {int(r["listen_port"]): r for r in connection.execute("SELECT * FROM forward_rules WHERE node_id = ?", (node_id,)).fetchall()}
+        day = now_dt.astimezone(PANEL_TIMEZONE).strftime("%Y-%m-%d")
+        incoming = payload.get("rules") if isinstance(payload.get("rules"), dict) else {}
+        for port_text, item in incoming.items():
+            try:
+                port = int(port_text)
+            except Exception:
+                continue
+            rule = rules_by_port.get(port)
+            if rule is None or not isinstance(item, dict):
+                continue
+            raw_out = max(0, int(item.get("out") or 0)); raw_in = max(0, int(item.get("in") or 0))
+            prev = connection.execute("SELECT * FROM node_rule_stats WHERE node_id=? AND listen_port=?", (node_id, port)).fetchone()
+            d_out = d_in = 0
+            out_bps = in_bps = 0.0
+            if prev is not None:
+                d_out = raw_out - int(prev["raw_out"]) if raw_out >= int(prev["raw_out"]) else raw_out
+                d_in = raw_in - int(prev["raw_in"]) if raw_in >= int(prev["raw_in"]) else raw_in
+                try:
+                    prev_dt = parse_utc(prev["updated_at"])
+                    dt = max(0.5, (now_dt - prev_dt).total_seconds()) if prev_dt else 0
+                except Exception:
+                    dt = 0
+                if dt:
+                    out_bps = round(d_out / dt, 1); in_bps = round(d_in / dt, 1)
+            latency = item.get("latency_ms")
+            try:
+                latency = round(float(latency), 1) if latency is not None else None
+            except Exception:
+                latency = None
+            tcp = max(0, int(item.get("tcp") or 0)); udp = max(0, int(item.get("udp") or 0))
+            connection.execute(
+                "INSERT INTO node_rule_stats(node_id, listen_port, raw_out, raw_in, latency_ms, conn_tcp, conn_udp, out_bps, in_bps, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?) "
+                "ON CONFLICT(node_id, listen_port) DO UPDATE SET raw_out=excluded.raw_out, raw_in=excluded.raw_in, latency_ms=excluded.latency_ms, conn_tcp=excluded.conn_tcp, conn_udp=excluded.conn_udp, out_bps=excluded.out_bps, in_bps=excluded.in_bps, updated_at=excluded.updated_at",
+                (node_id, port, raw_out, raw_in, latency, tcp, udp, out_bps, in_bps, ts),
+            )
+            if d_out or d_in:
+                owner_id = int(rule["owner_id"])
+                bill_in = int(round(d_in * multiplier)); bill_out = int(round(d_out * multiplier))
+                exists = connection.execute("SELECT 1 FROM rule_totals WHERE listen_port=? AND owner_id=?", (port, owner_id)).fetchone()
+                if exists:
+                    connection.execute("UPDATE rule_totals SET inbound_bytes=inbound_bytes+?, outbound_bytes=outbound_bytes+?, updated_at=? WHERE listen_port=? AND owner_id=?", (bill_in, bill_out, ts, port, owner_id))
+                else:
+                    connection.execute("INSERT INTO rule_totals(listen_port, owner_id, inbound_bytes, outbound_bytes, updated_at) VALUES (?,?,?,?,?)", (port, owner_id, bill_in, bill_out, ts))
+                connection.execute("INSERT INTO node_rule_daily(node_id, listen_port, day, bytes) VALUES (?,?,?,?) ON CONFLICT(node_id, listen_port, day) DO UPDATE SET bytes = bytes + excluded.bytes", (node_id, port, day, int(round((d_out + d_in) * multiplier))))
+        connection.commit()
+        return jsonify({"ok": True, "ts": ts})
 
     @app.route("/login", methods=["GET", "POST"])
     def login() -> str | Any:
         if current_user():
-            return redirect(url_for("dashboard"))
+            return redirect(url_for("overview"))
         if request.method == "POST":
             require_csrf()
             address = request.remote_addr or "unknown"
@@ -1647,7 +2929,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
             session["csrf_token"] = secrets.token_urlsafe(32)
             add_audit("login", user["identity_id"], f"username={user['username']}; 登录成功", actor_id=user["id"])
             get_db().commit()
-            return redirect(url_for("dashboard"))
+            return redirect(url_for("overview"))
         return render_template("login.html", **page_context())
 
     @app.post("/logout")
@@ -1667,13 +2949,22 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         user = current_user()
         manager = NftManager(app.config["FORWARD_CONFIG"], app.config["MAIN_CONFIG"], app.config["SYSCTL_CONFIG"])
         try:
-            owner_id = parse_bounded_int(request.form.get("owner_id"), "规则所有者", 1, 2 ** 63 - 1) if user["role"] == "admin" else user["id"]
+            _oid_raw = (request.form.get("owner_id") or "").strip()
+            owner_id = parse_bounded_int(_oid_raw, "规则所有者", 1, 2 ** 63 - 1) if (user["role"] == "admin" and _oid_raw) else user["id"]
             owner = get_db().execute("SELECT * FROM users WHERE id = ?", (owner_id,)).fetchone()
             if owner is None or not owner["active"]:
                 raise NftOperationError("请选择一个有效的启用用户作为规则所有者。")
+            node_id = parse_bounded_int(request.form.get("node_id") or "0", "入口节点", 1, 2 ** 63 - 1)
+            if node_id and get_db().execute("SELECT 1 FROM nodes WHERE id = ?", (node_id,)).fetchone() is None:
+                raise NftOperationError("入口节点不存在。")
             listen_port = manager.validate_port(request.form.get("listen_port", ""))
-            if not int(owner["port_min"]) <= listen_port <= int(owner["port_max"]):
-                raise NftOperationError(f"该用户只能使用 {owner['port_min']}–{owner['port_max']} 范围内的监听端口。")
+            _rng = get_db().execute("SELECT port_start, port_end FROM node_assignments WHERE node_id=? AND user_id=?", (node_id, owner_id)).fetchone()
+            if _rng is not None:
+                _lo, _hi = int(_rng["port_start"]), int(_rng["port_end"])
+            else:
+                raise NftOperationError("该节点未给你的账户分配端口，请联系管理员。")
+            if not _lo <= listen_port <= _hi:
+                raise NftOperationError(f"监听端口必须在管理员分配的 {_lo}–{_hi} 范围内。")
             rule_count = get_db().execute("SELECT COUNT(*) FROM forward_rules WHERE owner_id = ?", (owner_id,)).fetchone()[0]
             if int(owner["max_rules"]) > 0 and rule_count >= int(owner["max_rules"]):
                 raise NftOperationError(f"该用户最多可创建 {owner['max_rules']} 条转发规则。")
@@ -1686,17 +2977,21 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
                 outbound_limit = int(owner["default_outbound_mbps"])
                 uses_owner_defaults = 1
             note = validate_rule_note(request.form.get("note", ""))
+            protocol = request.form.get("protocol", "both")
+            if protocol not in ("tcp", "udp", "both"):
+                protocol = "both"
             new_rule = ForwardRule(
                 id=None,
                 listen_port=listen_port,
-                destination_ip=manager.validate_ipv4(request.form.get("destination_ip", "")),
+                destination_ip=validate_destination_host(request.form.get("destination_ip", "")),
                 destination_port=manager.validate_port(request.form.get("destination_port", "")),
                 owner_id=owner_id,
                 inbound_limit_mbps=inbound_limit,
                 outbound_limit_mbps=outbound_limit,
+                protocol=protocol,
             )
             force_conflict = user["role"] == "admin" and request.form.get("force_conflict") == "1"
-            if manager.listening_port_in_use(new_rule.listen_port) and not force_conflict:
+            if int(node_id or 0) == 0 and manager.listening_port_in_use(new_rule.listen_port) and not force_conflict:
                 raise NftOperationError("该端口已被本机服务监听。仅管理员确认风险后可以继续添加。")
             with ApplyLock(Path(app.config["DATA_DIR"])):
                 connection = get_db()
@@ -1709,13 +3004,16 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
                 owner_usage = monthly_usage(connection, owner)
                 owner_bonus = package_bytes(connection, owner)
                 initial_pause = desired_pause_reason(owner, owner_usage, bonus_bytes=owner_bonus)
-                candidates = [row_to_rule(item) for item in existing if not item["paused_reason"]]
+                if request.form.get("enabled") != "1":
+                    initial_pause = initial_pause or "manual"
+                candidates = [row_to_rule(item) for item in existing if not item["paused_reason"] and int(item["node_id"] or 0) == 0]
                 if not initial_pause:
                     candidates.append(new_rule)
-                manager.apply_rules(candidates)
+                if any(int(item["node_id"] or 0) == 0 for item in existing):
+                    manager.apply_rules(candidates)
                 cursor = connection.execute(
-                    "INSERT INTO forward_rules (listen_port, destination_ip, destination_port, owner_id, inbound_limit_mbps, outbound_limit_mbps, uses_owner_defaults, paused_reason, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (new_rule.listen_port, new_rule.destination_ip, new_rule.destination_port, owner_id, inbound_limit, outbound_limit, uses_owner_defaults, initial_pause, note, now()),
+                    "INSERT INTO forward_rules (listen_port, destination_ip, destination_port, owner_id, node_id, inbound_limit_mbps, outbound_limit_mbps, uses_owner_defaults, paused_reason, note, protocol, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (new_rule.listen_port, new_rule.destination_ip, new_rule.destination_port, owner_id, node_id, inbound_limit, outbound_limit, uses_owner_defaults, initial_pause, note, protocol, now()),
                 )
                 reset_counter_baselines(
                     connection,
@@ -1723,8 +3021,8 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
                         "SELECT id FROM forward_rules WHERE paused_reason='' ORDER BY listen_port"
                     ).fetchall(),
                 )
-                warnings = manager.firewall_open(new_rule) if not initial_pause else []
-                if not initial_pause:
+                warnings = manager.firewall_open(new_rule) if (not initial_pause and int(node_id or 0) == 0) else []
+                if not initial_pause and int(node_id or 0) == 0:
                     queue_firewall_retry(
                         connection,
                         "open",
@@ -1740,7 +3038,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
                 flash("端口转发已添加并加载。" + (" " + " ".join(warnings) if warnings else ""), "success")
         except (ValueError, NftOperationError) as exc:
             flash(str(exc), "error")
-        return redirect(url_for("dashboard"))
+        return redirect(url_for("overview"))
 
     @app.post("/rules/<int:rule_id>/edit")
     @login_required
@@ -1757,13 +3055,22 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
                 if user["role"] != "admin" and int(current["owner_id"]) != int(user["id"]):
                     abort(403)
 
-                owner_id = parse_bounded_int(request.form.get("owner_id"), "规则所有者", 1, 2 ** 63 - 1) if user["role"] == "admin" else int(user["id"])
+                _oid_raw = (request.form.get("owner_id") or "").strip()
+                owner_id = parse_bounded_int(_oid_raw, "规则所有者", 1, 2 ** 63 - 1) if (user["role"] == "admin" and _oid_raw) else int(user["id"])
+                node_id = parse_bounded_int(request.form.get("node_id") or "0", "入口节点", 1, 2 ** 63 - 1)
+                if node_id and connection.execute("SELECT 1 FROM nodes WHERE id = ?", (node_id,)).fetchone() is None:
+                    raise NftOperationError("入口节点不存在。")
                 owner = connection.execute("SELECT * FROM users WHERE id=?", (owner_id,)).fetchone()
                 if owner is None or not owner["active"]:
                     raise NftOperationError("请选择一个有效的启用用户作为规则所有者。")
                 listen_port = manager.validate_port(request.form.get("listen_port", ""))
-                if not int(owner["port_min"]) <= listen_port <= int(owner["port_max"]):
-                    raise NftOperationError(f"该用户只能使用 {owner['port_min']}–{owner['port_max']} 范围内的监听端口。")
+                _rng = connection.execute("SELECT port_start, port_end FROM node_assignments WHERE node_id=? AND user_id=?", (node_id, owner_id)).fetchone()
+                if _rng is not None:
+                    _lo, _hi = int(_rng["port_start"]), int(_rng["port_end"])
+                else:
+                    raise NftOperationError("该节点未给你的账户分配端口，请联系管理员。")
+                if not _lo <= listen_port <= _hi:
+                    raise NftOperationError(f"监听端口必须在管理员分配的 {_lo}–{_hi} 范围内。")
                 owner_rule_count = connection.execute(
                     "SELECT COUNT(*) FROM forward_rules WHERE owner_id=? AND id<>?", (owner_id, rule_id)
                 ).fetchone()[0]
@@ -1788,10 +3095,13 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
                         inbound_limit = int(current["inbound_limit_mbps"])
                         outbound_limit = int(current["outbound_limit_mbps"])
                 note = validate_rule_note(request.form.get("note", ""))
+                protocol = request.form.get("protocol", "both")
+                if protocol not in ("tcp", "udp", "both"):
+                    protocol = "both"
                 updated = ForwardRule(
                     id=rule_id,
                     listen_port=listen_port,
-                    destination_ip=manager.validate_ipv4(request.form.get("destination_ip", "")),
+                    destination_ip=validate_destination_host(request.form.get("destination_ip", "")),
                     destination_port=manager.validate_port(request.form.get("destination_port", "")),
                     owner_id=owner_id,
                     inbound_limit_mbps=inbound_limit,
@@ -1801,10 +3111,13 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
                 if all_rows:
                     TrafficMonitor(manager).sample(connection, all_rows)
                 pause_reason = desired_pause_reason(owner, monthly_usage(connection, owner))
-                candidates = [row_to_rule(row) for row in all_rows if int(row["id"]) != rule_id and not row["paused_reason"]]
+                if request.form.get("enabled") != "1":
+                    pause_reason = "manual"
+                candidates = [row_to_rule(row) for row in all_rows if int(row["id"]) != rule_id and not row["paused_reason"] and int(row["node_id"] or 0) == 0]
                 if not pause_reason:
                     candidates.append(updated)
-                manager.apply_rules(candidates)
+                if any(int(item["node_id"] or 0) == 0 for item in all_rows):
+                    manager.apply_rules(candidates)
                 reset_counter_baselines(connection, candidates)
 
                 previous = row_to_rule(current)
@@ -1815,11 +3128,11 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
                     or (previous.destination_ip, previous.destination_port) != (updated.destination_ip, updated.destination_port)
                 )
                 connection.execute(
-                    """UPDATE forward_rules SET listen_port=?, destination_ip=?, destination_port=?, owner_id=?,
+                    """UPDATE forward_rules SET listen_port=?, destination_ip=?, destination_port=?, owner_id=?, node_id=?,
                        inbound_limit_mbps=?, outbound_limit_mbps=?, uses_owner_defaults=?,
-                       paused_reason=?, note=? WHERE id=?""",
-                    (listen_port, updated.destination_ip, updated.destination_port, owner_id,
-                     inbound_limit, outbound_limit, uses_owner_defaults, pause_reason, note, rule_id),
+                       paused_reason=?, note=?, protocol=? WHERE id=?""",
+                    (listen_port, updated.destination_ip, updated.destination_port, owner_id, node_id,
+                     inbound_limit, outbound_limit, uses_owner_defaults, pause_reason, note, protocol, rule_id),
                 )
                 if int(owner_id) != int(current["owner_id"]):
                     # Lifetime totals belong to (listen_port, owner_id): a port that
@@ -1830,7 +3143,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
                         (int(current["listen_port"]), listen_port),
                     )
                 warnings: list[str] = []
-                if will_be_active and (not was_active or firewall_target_changed):
+                if will_be_active and (not was_active or firewall_target_changed) and int(node_id or 0) == 0:
                     operation_warnings = manager.firewall_open(updated)
                     warnings.extend(operation_warnings)
                     queue_firewall_retry(
@@ -1844,7 +3157,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
                     (was_active and (not will_be_active or firewall_target_changed))
                     or (not was_active and firewall_target_changed)
                 )
-                if should_close_previous:
+                if should_close_previous and int(current["node_id"] or 0) == 0:
                     old_destination_used = any(
                         (rule.destination_ip, rule.destination_port)
                         == (previous.destination_ip, previous.destination_port)
@@ -1877,7 +3190,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
             flash("转发规则已修改并重新加载。" + (" " + " ".join(warnings) if warnings else ""), "success")
         except (ValueError, NftOperationError) as exc:
             flash(str(exc), "error")
-        return redirect(url_for("dashboard"))
+        return redirect(url_for("overview"))
 
     @app.post("/rules/<int:rule_id>/delete")
     @login_required
@@ -1899,8 +3212,9 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
                 all_rules = connection.execute("SELECT * FROM forward_rules ORDER BY listen_port").fetchall()
                 if all_rules:
                     TrafficMonitor(manager).sample(connection, all_rules)
-                remaining = [row_to_rule(item) for item in all_rules if item["id"] != rule_id and not item["paused_reason"]]
-                manager.apply_rules(remaining)
+                remaining = [row_to_rule(item) for item in all_rules if item["id"] != rule_id and not item["paused_reason"] and int(item["node_id"] or 0) == 0]
+                if any(int(item["node_id"] or 0) == 0 for item in all_rules):
+                    manager.apply_rules(remaining)
                 reset_counter_baselines(connection, remaining)
                 shared_destination = any(
                     item.destination_ip == removed.destination_ip and item.destination_port == removed.destination_port
@@ -1911,20 +3225,22 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
                     "DELETE FROM rule_totals WHERE listen_port = ? AND owner_id = ?",
                     (removed.listen_port, removed.owner_id),
                 )
-                warnings = manager.firewall_close(removed, shared_destination)
-                queue_firewall_retry(
-                    connection,
-                    "close",
-                    removed,
-                    warnings,
-                    rule_id=rule_id,
-                )
+                warnings: list[str] = []
+                if int(row["node_id"] or 0) == 0:
+                    warnings = manager.firewall_close(removed, shared_destination)
+                    queue_firewall_retry(
+                        connection,
+                        "close",
+                        removed,
+                        warnings,
+                        rule_id=rule_id,
+                    )
                 add_audit("rule_delete", str(rule_id), f"{removed.listen_port} → {removed.destination_ip}:{removed.destination_port}; {'; '.join(warnings)}")
                 connection.commit()
             flash("端口转发已删除。" + (" " + " ".join(warnings) if warnings else ""), "success")
         except NftOperationError as exc:
             flash(str(exc), "error")
-        return redirect(url_for("dashboard"))
+        return redirect(url_for("overview"))
 
     @app.post("/rules/<int:rule_id>/toggle")
     @login_required
@@ -1935,38 +3251,52 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         row = connection.execute("SELECT * FROM forward_rules WHERE id = ?", (rule_id,)).fetchone()
         if row is None:
             flash("这条规则不存在或已被删除。", "error")
-            return redirect(url_for("dashboard"))
+            return redirect(url_for("overview"))
         if user["role"] != "admin" and int(row["owner_id"]) != int(user["id"]):
             abort(403)
-        previous = int(row["manual_disabled"] or 0)
-        next_disabled = 0 if previous else 1
-        try:
-            with ApplyLock(Path(app.config["DATA_DIR"])):
-                connection.execute(
-                    "UPDATE forward_rules SET manual_disabled = ? WHERE id = ?",
-                    (next_disabled, rule_id),
-                )
-                add_audit(
-                    "rule_disabled" if next_disabled else "rule_enabled",
-                    str(rule_id),
-                    f"{row['listen_port']} → {row['destination_ip']}:{row['destination_port']}; manual_disabled={next_disabled}",
-                )
-                connection.commit()
-            reconcile_rule_state(app, force_apply=True)
-            flash("规则已停用。" if next_disabled else "规则已启用。", "success")
-        except NftOperationError as exc:
-            with ApplyLock(Path(app.config["DATA_DIR"])):
-                connection.execute(
-                    "UPDATE forward_rules SET manual_disabled = ? WHERE id = ?",
-                    (previous, rule_id),
-                )
-                connection.commit()
+        current = str(row["paused_reason"] or "")
+        owner = connection.execute("SELECT * FROM users WHERE id = ?", (int(row["owner_id"]),)).fetchone()
+        if current == "":
+            new_pause = "manual"
+            action, message, level = "rule_disabled", "规则已停用，节点将在 1 秒内移除该转发。", "success"
+        elif current == "manual":
+            try:
+                new_pause = desired_pause_reason(owner, monthly_usage(connection, owner), bonus_bytes=package_bytes(connection, owner)) if owner is not None else ""
+            except Exception:
+                new_pause = ""
+            if new_pause:
+                action, message, level = "rule_enabled", f"规则已启用，但当前受账户策略限制：{pause_label(new_pause)}", "error"
+            else:
+                action, message, level = "rule_enabled", "规则已启用，节点将在 1 秒内恢复该转发。", "success"
+        else:
+            flash(f"该规则当前受账户策略限制（{pause_label(current)}），无法手动启用。", "error")
+            return redirect(request.referrer or url_for("rules_page"))
+        connection.execute(
+            "UPDATE forward_rules SET paused_reason = ?, manual_disabled = ? WHERE id = ?",
+            (new_pause, 1 if new_pause == "manual" else 0, rule_id),
+        )
+        add_audit(action, str(rule_id), f"{row['listen_port']} → {row['destination_ip']}:{row['destination_port']}; paused_reason={new_pause or 'none'}")
+        connection.commit()
+        if int(row["node_id"] or 0) == 0:
             try:
                 reconcile_rule_state(app, force_apply=True)
-            except Exception:
-                app.logger.exception("Failed to restore forwarding state after a rule toggle failure")
-            flash(str(exc), "error")
-        return redirect(url_for("dashboard"))
+            except NftOperationError as exc:
+                connection.execute("UPDATE forward_rules SET paused_reason = ?, manual_disabled = ? WHERE id = ?", (current, int(row["manual_disabled"] or 0), rule_id))
+                connection.commit()
+                flash(str(exc), "error")
+                return redirect(request.referrer or url_for("rules_page"))
+        flash(message, level)
+        return redirect(request.referrer or url_for("rules_page"))
+
+    @app.get("/api/admin/users_live")
+    @admin_required
+    def admin_users_live() -> Any:
+        connection = get_db()
+        out = {}
+        for u in connection.execute("SELECT * FROM users ORDER BY id").fetchall():
+            _ub = int(monthly_usage(connection, u))
+            out[str(int(u["id"]))] = {"usage": human_bytes(_ub), "usage_bytes": _ub}
+        return jsonify({"users": out, "ts": now()})
 
     @app.get("/users")
     @admin_required
@@ -2072,6 +3402,8 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         require_csrf()
         try:
             max_rules = parse_bounded_int(request.form.get("max_rules"), "规则上限", 0, 10000)
+            max_connections = parse_bounded_int(request.form.get("max_connections", "0") or "0", "最大连接数", 0, 1000000)
+            get_db().execute("UPDATE users SET max_connections = ? WHERE id = ?", (max_connections, user_id))
             port_min = NftManager.validate_port(request.form.get("port_min", "1024"))
             port_max = NftManager.validate_port(request.form.get("port_max", "65535"))
             inbound = parse_bounded_int(request.form.get("default_inbound_mbps"), "默认下行带宽限制", 0, 100000)
@@ -2379,18 +3711,72 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
             flash("流量包已删除。", "success")
         return redirect(url_for("users"))
 
-    def visible_rules(connection: sqlite3.Connection, user: sqlite3.Row) -> list[sqlite3.Row]:
+    def visible_rules(connection: sqlite3.Connection, user: sqlite3.Row, all_rules: bool = False) -> list[sqlite3.Row]:
         sql = "SELECT r.*, u.username AS owner_name, u.identity_id AS owner_identity_id, u.expires_at AS owner_expires_at, u.monthly_reset_day AS owner_reset_day, u.monthly_reset_minute AS owner_reset_minute FROM forward_rules r JOIN users u ON u.id=r.owner_id"
-        if user["role"] == "admin":
+        if all_rules:
             return connection.execute(sql + " ORDER BY r.listen_port").fetchall()
         return connection.execute(sql + " WHERE r.owner_id=? ORDER BY r.listen_port", (user["id"],)).fetchall()
+
+    @app.get("/api/nodes_live")
+    @login_required
+    def nodes_live_api() -> Any:
+        user = current_user()
+        connection = get_db()
+        allowed = None
+        allowed = {int(r["node_id"]) for r in connection.execute("SELECT node_id FROM node_assignments WHERE user_id = ?", (user["id"],)).fetchall()}
+        out = {}
+        now_dt = datetime.now(timezone.utc)
+        for row in connection.execute("SELECT id, multiplier, last_seen, metrics FROM nodes ORDER BY id").fetchall():
+            nid = int(row["id"])
+            if nid not in allowed:
+                continue
+            st = connection.execute("SELECT COALESCE(SUM(s.conn_tcp + s.conn_udp),0) AS c, COALESCE(SUM(s.out_bps),0) AS up, COALESCE(SUM(s.in_bps),0) AS down, MIN(s.latency_ms) AS lat FROM node_rule_stats s JOIN forward_rules r ON r.node_id = s.node_id AND r.listen_port = s.listen_port WHERE s.node_id = ? AND r.owner_id = ?", (nid, int(user["id"]))).fetchone()
+            try:
+                metrics = json.loads(row["metrics"] or "{}")
+            except Exception:
+                metrics = {}
+            online = False
+            try:
+                if row["last_seen"]:
+                    online = (now_dt - parse_utc(str(row["last_seen"]))).total_seconds() < 90
+            except Exception:
+                pass
+            out[str(nid)] = {"conn": int(st["c"] or 0), "up": float(st["up"] or 0), "down": float(st["down"] or 0), "lat": st["lat"],
+                             "cpu": metrics.get("cpu_pct"), "mem": metrics.get("mem_pct"), "disk": metrics.get("disk_pct"), "load": metrics.get("load"),
+                             "online": online, "mult": float(row["multiplier"] or 1),
+                             "throughput": float(metrics.get("net_tx_bps") or 0) + float(metrics.get("net_rx_bps") or 0)}
+        return jsonify({"nodes": out, "ts": now()})
 
     @app.get("/api/overview")
     @login_required
     def overview_api() -> Any:
         user = current_user()
         connection = get_db()
-        rules = visible_rules(connection, user)
+        _scope_all = str(user["role"]) == "admin" and request.args.get("scope") == "all"
+        agent_tcp = agent_udp = 0
+        agent_rx = agent_tx = 0.0
+        today_total = 0
+        try:
+            own_rows = connection.execute("SELECT node_id, listen_port FROM forward_rules").fetchall() if _scope_all else connection.execute("SELECT node_id, listen_port FROM forward_rules WHERE owner_id = ?", (user["id"],)).fetchall()
+            for r in own_rows:
+                st = connection.execute("SELECT conn_tcp, conn_udp, in_bps, out_bps FROM node_rule_stats WHERE node_id=? AND listen_port=?", (int(r["node_id"]), int(r["listen_port"]))).fetchone()
+                if st:
+                    agent_tcp += int(st["conn_tcp"]); agent_udp += int(st["conn_udp"])
+                    agent_rx += float(st["in_bps"]); agent_tx += float(st["out_bps"])
+            day = datetime.now(timezone.utc).astimezone(PANEL_TIMEZONE).strftime("%Y-%m-%d")
+            for r in own_rows:
+                drow = connection.execute("SELECT bytes FROM node_rule_daily WHERE node_id=? AND listen_port=? AND day=?", (int(r["node_id"]), int(r["listen_port"]), day)).fetchone()
+                if drow:
+                    today_total += int(drow["bytes"])
+            if _scope_all:
+                brow = connection.execute("SELECT SUM(t.inbound_bytes + t.outbound_bytes) AS s FROM traffic_buckets t WHERE substr(t.bucket_at,1,10)=?", (day,)).fetchone()
+            else:
+                brow = connection.execute("SELECT SUM(t.inbound_bytes + t.outbound_bytes) AS s FROM traffic_buckets t WHERE t.owner_id=? AND substr(t.bucket_at,1,10)=?", (user["id"], day)).fetchone()
+            if brow and brow["s"]:
+                today_total += int(brow["s"])
+        except Exception:
+            pass
+        rules = visible_rules(connection, user, _scope_all)
         live = {
             int(row["rule_id"]): {
                 "inbound_bps": float(row["inbound_bps"]),
@@ -2435,7 +3821,31 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
                 "note": rule["note"],
                 "inbound_limit_mbps": rule["inbound_limit_mbps"], "outbound_limit_mbps": rule["outbound_limit_mbps"],
             })
-        monthly_bytes = monthly_usage(connection, user)
+        try:
+            _agent_lat = {(int(x["node_id"]), int(x["listen_port"])): x["latency_ms"] for x in connection.execute("SELECT node_id, listen_port, latency_ms FROM node_rule_stats").fetchall()}
+            _agent_conn = {(int(x["node_id"]), int(x["listen_port"])): int(x["conn_tcp"] or 0) + int(x["conn_udp"] or 0) for x in connection.execute("SELECT node_id, listen_port, conn_tcp, conn_udp FROM node_rule_stats").fetchall()}
+        except Exception:
+            _agent_lat = {}
+        for _row, _rule in zip(rows, rules):
+            _row["paused"] = bool(_rule["paused_reason"])
+            _row["paused_reason"] = str(_rule["paused_reason"] or "")
+            _row["paused_label"] = pause_label(_rule["paused_reason"])
+            _key = (int(_rule["node_id"] or 0), int(_rule["listen_port"]))
+            if int(_rule["node_id"] or 0) != 0:
+                if _key in _agent_lat:
+                    _row["latency_ms"] = _agent_lat[_key]
+                    _row["reachable"] = _agent_lat[_key] is not None
+                else:
+                    _row["latency_ms"] = None
+                    _row["reachable"] = False
+                _row["connections"] = 0 if _rule["paused_reason"] else int(_agent_conn.get(_key, 0))
+        if _scope_all:
+            try:
+                monthly_bytes = sum(monthly_usage(connection, _u) for _u in connection.execute("SELECT * FROM users ORDER BY id").fetchall())
+            except Exception:
+                monthly_bytes = monthly_usage(connection, user)
+        else:
+            monthly_bytes = monthly_usage(connection, user)
         monthly_bonus, monthly_packages = package_breakdown(connection, user, monthly_bytes)
         monthly_quota = int(user["monthly_quota_bytes"])
         if monthly_quota:
@@ -2459,9 +3869,15 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
             "rx_bps": sum(float(row["rx_bps"]) for row in rows),
             "tx_bps": sum(float(row["tx_bps"]) for row in rows),
             "connections": sum(int(row["connections"]) for row in rows),
-            "tcp_connections": sum(int(connection_snapshot["tcp_ports"].get(int(rule["listen_port"]), 0)) for rule in rules),
-            "udp_connections": sum(int(connection_snapshot["udp_ports"].get(int(rule["listen_port"]), 0)) for rule in rules),
+            "agent_tcp_connections": agent_tcp,
+            "agent_udp_connections": agent_udp,
+            "agent_rx_bps": agent_rx,
+            "agent_tx_bps": agent_tx,
+            "today_bytes": today_total,
+            "tcp_connections": sum(int(connection_snapshot["tcp_ports"].get(int(rule["listen_port"]), 0)) for rule in rules) + agent_tcp,
+            "udp_connections": sum(int(connection_snapshot["udp_ports"].get(int(rule["listen_port"]), 0)) for rule in rules) + agent_udp,
             "rule_count": len(rows),
+            "total_used_bytes": sum(int(row["total_inbound_bytes"]) + int(row["total_outbound_bytes"]) for row in rows),
             "previous_hour_inbound_bytes": int(previous_usage[0]),
             "previous_hour_outbound_bytes": int(previous_usage[1]),
             "previous_hour_rx_bytes": int(previous_usage[2]),
@@ -2473,6 +3889,13 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
             "expires_at": format_expiry(user["expires_at"]),
             "monthly_reset": format_reset_schedule(int(user["monthly_reset_day"]), int(user["monthly_reset_minute"])),
         }, "sampled_at": now()})
+
+    @app.get("/admin/analytics/<kind>")
+    @admin_required
+    def admin_analytics(kind: str) -> str:
+        if kind not in {"bandwidth", "traffic", "connections"}:
+            abort(404)
+        return render_template("analytics.html", **page_context(kind=kind, scope_all=True))
 
     @app.get("/analytics/<kind>")
     @login_required
@@ -2486,7 +3909,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
     def history_api() -> Any:
         user = current_user()
         kind = request.args.get("kind", "traffic")
-        allowed_ranges = {"bandwidth": {1, 7, 30}, "traffic": {1, 7, 30}}
+        allowed_ranges = {"bandwidth": {1, 7, 30, 60}, "traffic": {1, 7, 30, 60}}
         if kind not in allowed_ranges:
             abort(400)
         try:
@@ -2499,7 +3922,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         cutoff_text = cutoff.strftime(UTC_TIME_FORMAT)
         params: list[Any] = [cutoff_text]
         owner_filter = ""
-        if user["role"] != "admin":
+        if not (str(user["role"]) == "admin" and request.args.get("scope") == "all"):
             owner_filter = " AND t.owner_id=?"
             params.append(user["id"])
         period_sql = (
@@ -2516,14 +3939,6 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         ).fetchall()
         interval_seconds = 300 if kind == "bandwidth" and days == 1 else 3600 if days <= 7 else 86400
         return jsonify({"kind": kind, "days": days, "interval_seconds": interval_seconds, "points": [dict(row) for row in rows]})
-
-    @app.get("/audit")
-    @admin_required
-    def audit() -> str:
-        events = get_db().execute(
-            "SELECT a.*, COALESCE(u.username, '系统/已删除用户') AS actor_name FROM audit_events a LEFT JOIN users u ON u.id = a.actor_id ORDER BY a.id DESC LIMIT 300"
-        ).fetchall()
-        return render_template("audit.html", **page_context(events=events))
 
     @app.route("/profile", methods=["GET", "POST"])
     @login_required
@@ -2613,6 +4028,7 @@ def row_to_rule(row: sqlite3.Row) -> ForwardRule:
         owner_id=int(row["owner_id"]),
         inbound_limit_mbps=int(row["inbound_limit_mbps"]),
         outbound_limit_mbps=int(row["outbound_limit_mbps"]),
+        protocol=(str(row["protocol"]) if "protocol" in row.keys() else "both"),
     )
 
 

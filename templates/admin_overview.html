@@ -1,0 +1,54 @@
+{% extends 'base.html' %}
+{% from '_icons.html' import phead %}
+{% block title %}全站概览 · Mochi Forward{% endblock %}{% block page_name %}全站概览{% endblock %}
+{% block content %}
+{{ phead('bandwidth', '全站概览', '汇总所有用户的账户、规则、流量、带宽与连接（实时刷新）') }}
+<div data-admin-live-url="{{ url_for('admin_overview_live') }}" data-admin-trend='{{ trend|tojson }}' data-admin-share='{{ share|tojson }}'>
+<div class="admin-tabs" role="tablist">
+  <a class="admin-tab {{ 'active' if tab == 'overview' }}" href="?tab=overview">概览</a>
+  <a class="admin-tab {{ 'active' if tab == 'bandwidth' }}" href="?tab=bandwidth">带宽记录</a>
+  <a class="admin-tab {{ 'active' if tab == 'traffic' }}" href="?tab=traffic">流量统计</a>
+  <a class="admin-tab {{ 'active' if tab == 'connections' }}" href="?tab=connections">实时连接</a>
+</div>
+{% if tab == 'overview' %}
+<div class="admin-stat-grid">
+  <div class="stat-card"><div><span class="stat-label">账户总数</span><strong class="stat-value" data-asum="users">{{ summary.users }}</strong><small>启用 <span data-asum="users_active">{{ summary.users_active }}</span> 个</small></div></div>
+  <div class="stat-card"><div><span class="stat-label">转发规则</span><strong class="stat-value" data-asum="rules">{{ summary.rules }}</strong><small>启用中 <span data-asum="rules_active">{{ summary.rules_active }}</span> 条</small></div></div>
+  <div class="stat-card"><div><span class="stat-label">节点在线</span><strong class="stat-value"><span data-asum="nodes_online">{{ summary.nodes_online }}</span> / <span data-asum="nodes">{{ summary.nodes }}</span></strong><small>Agent 在线节点</small></div></div>
+  <div class="stat-card"><div><span class="stat-label">全站累计流量</span><strong class="stat-value" data-asum="total">{{ summary.total_label }}</strong><small>全部用户累计</small></div></div>
+  <div class="stat-card"><div><span class="stat-label">今日流量</span><strong class="stat-value" data-asum="today">{{ summary.today_label }}</strong><small>今日全部用户</small></div></div>
+  <div class="stat-card"><div><span class="stat-label">活跃连接</span><strong class="stat-value" data-asum="conns">{{ summary.conns }}</strong><small>TCP + UDP 总连接</small></div></div>
+</div>
+<section class="panel mb16"><div class="panel-heading"><div><h2>用户情况</h2><p>共 {{ user_rows|length }} 个账户</p></div></div>
+  <div class="table-wrap"><table class="admin-table"><thead><tr><th>用户</th><th>角色 / 状态</th><th>规则数</th><th>本期已用</th><th>本期配额</th><th>累计流量</th><th>今日流量</th><th>活跃连接</th><th>到期时间</th></tr></thead><tbody>
+  {% for u in user_rows %}<tr data-admin-user="{{ u.id }}"><td><strong>{{ u.username }}</strong><small class="rule-owner-name">{{ u.identity_id }}</small></td><td>{{ '管理员' if u.role == 'admin' else '普通用户' }} · {{ '启用' if u.active else '停用' }}</td><td data-uf="rules">{{ u.rules }}{% if u.max_rules %} / {{ u.max_rules }}{% endif %}</td><td data-uf="usage">{{ u.usage_label }}</td><td>{{ u.quota_label }}</td><td>{{ u.total_label }}</td><td data-uf="today">{{ u.today_label }}</td><td data-uf="conns">{{ u.conns }}</td><td>{{ u.expires_at }}</td></tr>{% endfor %}
+  </tbody></table></div>
+</section>
+<section class="panel"><div class="panel-heading"><div><h2>节点概况</h2><p>共 {{ node_rows|length }} 个节点</p></div></div>
+  <div class="table-wrap"><table class="admin-table"><thead><tr><th>节点</th><th>状态</th><th>入口 IP</th><th>流量倍率</th><th>规则数</th></tr></thead><tbody>
+  {% for n in node_rows %}<tr data-anode="{{ n.id }}"><td><strong>#{{ n.id }} <span data-emoji>{{ n.name }}</span></strong></td><td data-anf="online">{{ '在线' if n.online else '离线' }}</td><td>{{ n.address or '—' }}</td><td>×{{ n.multiplier }}</td><td data-anf="rules">{{ n.rules }}</td></tr>{% else %}<tr><td colspan="5" class="muted">暂无节点</td></tr>{% endfor %}
+  </tbody></table></div>
+</section>
+{% elif tab == 'bandwidth' %}
+{% set kind = 'bandwidth' %}{% include '_scope_metrics.html' %}
+{% set kind = 'bandwidth' %}{% include '_scope_analytics.html' %}
+{% elif tab == 'traffic' %}
+<div class="admin-stat-grid admin-stat-grid--four">
+  <div class="stat-card"><div><span class="stat-label">近 24 小时流量</span><strong class="stat-value">{{ extra.win24 }}</strong><small>全部用户 下行+上行</small></div></div>
+  <div class="stat-card"><div><span class="stat-label">近 7 天流量</span><strong class="stat-value">{{ extra.win7d }}</strong><small>全部用户 下行+上行</small></div></div>
+  <div class="stat-card"><div><span class="stat-label">近 30 天流量</span><strong class="stat-value">{{ extra.win30d }}</strong><small>全部用户 下行+上行</small></div></div>
+  <div class="stat-card"><div><span class="stat-label">全站累计流量</span><strong class="stat-value" data-asum="total">{{ summary.total_label }}</strong><small>全部周期累计</small></div></div>
+</div>
+<section class="panel mb16"><div class="panel-heading"><div><h2>用户累计流量分布</h2><p>各用户全部周期累计；悬浮/点击查看占比</p></div></div>
+  <div class="admin-chart-wrap"><canvas id="admin-share-chart" aria-label="用户累计流量分布"></canvas><div class="chart-empty">暂无流量数据</div></div></section>
+{% set kind = 'traffic' %}{% include '_scope_analytics.html' %}
+{% elif tab == 'connections' %}
+{% set kind = 'connections' %}{% include '_scope_analytics.html' %}
+<section class="panel mb16"><div class="panel-heading"><div><h2>活跃规则 Top 5</h2><p>按当前 TCP + UDP 连接数排序</p></div></div>
+  <div class="table-wrap"><table class="admin-table"><thead><tr><th>用户</th><th>规则</th><th>监听端口</th><th>TCP</th><th>UDP</th><th>合计</th></tr></thead><tbody>
+  {% for r in extra.top_conn %}<tr><td>{{ r.username }}</td><td>{{ r.note or '未备注' }}</td><td>{{ r.listen_port }}</td><td>{{ r.conn_tcp }}</td><td>{{ r.conn_udp }}</td><td><strong>{{ r.conn_tcp + r.conn_udp }}</strong></td></tr>{% else %}<tr><td colspan="6" class="muted">暂无连接数据</td></tr>{% endfor %}
+  </tbody></table></div></section>
+{% include '_scope_conn_list.html' %}
+{% endif %}
+</div>
+{% endblock %}

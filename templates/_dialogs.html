@@ -1,0 +1,52 @@
+{% set admin_view = admin_view|default(false) %}
+<dialog id="rule-dialog"><form method="post" action="{{ url_for('add_rule') }}" class="dialog-card"><input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <div class="panel-heading"><div><h2>新建规则</h2><p>保存后立即生效并开始监控</p></div><button class="icon-button" type="button" data-dialog-close aria-label="关闭">×</button></div>
+  <div class="dialog-body form-grid">
+    <label>规则名称<input name="note" maxlength="80" placeholder="便于识别的名称（可选）"></label>
+    <label>入口节点<select name="node_id">{% for nid, nd in nodes_map.items() %}<option value="{{ nid }}" data-mult="{{ nd.multiplier|default(1) }}" data-range="{{ (port_ranges or {}).get(nid, '') }}"{% if request.args.get("node") is not none and request.args.get("node")|int == nid %} selected{% endif %}>{{ nd.name }} · 倍率 ×{{ nd.multiplier|default(1) }}</option>{% endfor %}</select></label>
+    {% if show_owner_selector %}<label>规则所有者<select name="owner_id">{% for owner in owners %}<option value="{{ owner.id }}">{{ owner.username }} · {{ owner.identity_id }}</option>{% endfor %}</select></label>{% endif %}
+    <div class="dialog-readonly">
+      <span>限速 <b>{% if user.default_inbound_mbps %}{{ user.default_inbound_mbps }} Mbps{% else %}不限{% endif %}</b></span>
+      <span>连接数 <b>{% if user.max_connections %}{{ user.max_connections }}{% else %}不限{% endif %}</b></span>
+      <small>由管理员决定，无法在规则中设置</small>
+    </div>
+    <label>监听端口<input name="listen_port" inputmode="numeric" pattern="[1-9][0-9]{0,4}" required placeholder="管理员为该节点分配的端口范围内"></label>
+    <p class="port-range-hint" data-port-range-hint></p>
+    <label>协议<select name="protocol"><option value="both" selected>TCP + UDP</option><option value="tcp">TCP</option><option value="udp">UDP</option></select></label>
+    <label>转发目标（IP 或 DDNS 域名）<input name="destination_ip" required placeholder="例如 example.com 或 141.11.219.150"></label>
+    <label>目标端口<input name="destination_port" inputmode="numeric" pattern="[1-9][0-9]{0,4}" required placeholder="例如 10001"></label>
+    <label class="switch-row"><span class="switch-row__text"><strong>启用此规则</strong><small>关闭后该规则将停止转发流量</small></span><input type="checkbox" name="enabled" value="1" class="switch-input" checked><span class="switch-ui" aria-hidden="true"><i></i></span></label>
+    <input type="hidden" name="force_conflict" value="1">
+  </div>
+  <div class="dialog-actions"><button class="button secondary" type="button" data-dialog-close>取消</button><button class="button primary" type="submit">创建</button></div>
+</form></dialog>
+
+{% for rule in rules %}
+<dialog id="edit-rule-{{ rule.id }}"><form method="post" action="{{ url_for('edit_rule', rule_id=rule.id) }}" class="dialog-card"><input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <div class="panel-heading"><div><h2>编辑规则</h2><p>规则 #{{ rule.id }} · :{{ rule.listen_port }}</p></div><button class="icon-button" type="button" data-dialog-close aria-label="关闭">×</button></div>
+  <div class="dialog-body form-grid">
+    <label>规则名称<input name="note" maxlength="80" value="{{ rule.note }}" placeholder="便于识别的名称（可选）"></label>
+    <label>入口节点<select name="node_id">{% for nid, nd in nodes_map.items() %}<option value="{{ nid }}" data-range="{{ (port_ranges or {}).get(nid, '') }}"{% if (rule.node_id or 0)|int == nid %} selected{% endif %}>{{ nd.name }} · 倍率 ×{{ nd.multiplier|default(1) }}</option>{% endfor %}</select></label>
+    {% if show_owner_selector and owners %}<label>规则所有者<select name="owner_id">{% for owner in owners %}<option value="{{ owner.id }}"{% if owner.id == rule.owner_id %} selected{% endif %}>{{ owner.username }} · {{ owner.identity_id }}</option>{% endfor %}</select></label>{% endif %}
+    <div class="dialog-readonly"><span>限速 <b>{% if user.default_inbound_mbps %}{{ user.default_inbound_mbps }} Mbps{% else %}不限{% endif %}</b></span><span>连接数 <b>{% if user.max_connections %}{{ user.max_connections }}{% else %}不限{% endif %}</b></span><small>由管理员决定，无法在规则中设置</small></div><label>监听端口<input name="listen_port" inputmode="numeric" value="{{ rule.listen_port }}" required></label>
+    <p class="port-range-hint" data-port-range-hint></p>
+    <label>协议<select name="protocol"><option value="both"{% if (rule.protocol|default('both')) == 'both' %} selected{% endif %}>TCP + UDP</option><option value="tcp"{% if rule.protocol == 'tcp' %} selected{% endif %}>TCP</option><option value="udp"{% if rule.protocol == 'udp' %} selected{% endif %}>UDP</option></select></label>
+    <label>转发目标（IP 或 DDNS 域名）<input name="destination_ip" value="{{ rule.destination_ip }}" required></label>
+    <label>目标端口<input name="destination_port" inputmode="numeric" value="{{ rule.destination_port }}" required></label>
+    <input type="hidden" name="force_conflict" value="1"><label class="switch-row"><span class="switch-row__text"><strong>启用此规则</strong><small>关闭后该规则将停止转发流量</small></span><input type="checkbox" name="enabled" value="1" class="switch-input"{% if rule.paused_reason != 'manual' %} checked{% endif %}><span class="switch-ui" aria-hidden="true"><i></i></span></label>
+  </div>
+  <div class="dialog-actions"><button class="button secondary" type="button" data-dialog-close>取消</button><button class="button primary" type="submit">保存修改</button></div>
+</form></dialog>
+
+<dialog id="delete-rule-{{ rule.id }}" class="confirm-dialog"><form method="post" action="{{ url_for('delete_rule', rule_id=rule.id) }}" class="dialog-card"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="confirm_delete" value="1">
+  <div class="panel-heading"><div><h2>确认删除规则</h2><p>此操作会立即停止该端口的转发</p></div><button class="icon-button" type="button" data-dialog-close aria-label="关闭">×</button></div>
+  <div class="dialog-body confirm-copy"><strong>:{{ rule.listen_port }} → {{ rule.destination_ip }}:{{ rule.destination_port }}</strong><p>删除后无法撤销。</p></div>
+  <div class="dialog-actions"><button class="button secondary" type="button" data-dialog-close>取消</button><button class="button danger" type="submit">确认删除</button></div>
+</form></dialog>
+
+<dialog id="disable-rule-{{ rule.id }}" class="confirm-dialog"><form method="post" action="{{ url_for('toggle_rule', rule_id=rule.id) }}" class="dialog-card"><input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <div class="panel-heading"><div><h2>确认停用规则</h2><p>停用后该端口将立即停止转发</p></div><button class="icon-button" type="button" data-dialog-close aria-label="关闭">×</button></div>
+  <div class="dialog-body confirm-copy"><strong>:{{ rule.listen_port }} → {{ rule.destination_ip }}:{{ rule.destination_port }}</strong><p>停用后该规则不再加载到 nftables，可随时用同一个开关重新启用。</p></div>
+  <div class="dialog-actions"><button class="button secondary" type="button" data-dialog-close>取消</button><button class="button primary" type="submit">确认停用</button></div>
+</form></dialog>
+{% endfor %}

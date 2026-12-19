@@ -1,0 +1,33 @@
+{% extends 'base.html' %}
+{% from '_icons.html' import icon %}
+{% block title %}全站转发 · Mochi Forward{% endblock %}{% block page_name %}全站转发{% endblock %}
+{% block content %}
+<section class="page-heading rules-heading">
+  <div class="rules-heading__title">
+    <div class="rules-heading__icon ak-head__icon">{{ icon('layers') }}</div>
+    <div><h1>全站转发</h1><p class="muted">查看并管理所有用户的转发规则</p></div>
+  </div>
+  <div class="rules-heading__right">
+    <div class="rq-mini">
+      <div class="rq-mini__ico"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"><path d="M10 12h28M10 22h28M10 32h28M10 42h20"/></svg></div>
+      <div class="rq-mini__main">
+        <div class="rq-mini__num"><strong data-metric="rule-count">{{ rules|length }}</strong><span>条 · 全站</span></div>
+        <small>规则用量</small>
+      </div>
+    </div>
+    {% if nodes_map %}<button class="button primary" type="button" data-dialog-open="rule-dialog">＋ 新建规则</button>{% else %}<button class="button primary" type="button" disabled title="当前账户尚未分配节点端口，暂无法新建规则">＋ 新建规则</button>{% endif %}
+  </div>
+</section>
+<div data-overview-url="{{ url_for('overview_api') }}?scope=all">
+  <div class="quota-strip cols-2 conn-strip">
+    <div class="conn-cell"><div class="conn-bars">
+      <div class="conn-bar-row"><span>TCP 连接</span><strong data-metric="conn-tcp-total">{{ conn_tcp }}</strong><progress class="bar conn-gradient {{ 'conn-green' if conn_tcp <= 300 else ('conn-blue' if conn_tcp <= 500 else ('conn-yellow' if conn_tcp <= 700 else 'conn-red')) }}" data-conn-bar="tcp" max="1000" value="{{ [conn_tcp, 1000]|min }}"></progress></div>
+    </div></div>
+    <div class="conn-cell"><div class="conn-bars">
+      <div class="conn-bar-row"><span>UDP 连接</span><strong data-metric="conn-udp-total">{{ conn_udp }}</strong><progress class="bar conn-gradient {{ 'conn-blue' if conn_udp <= 100 else ('conn-yellow' if conn_udp <= 300 else 'conn-red') }}" data-conn-bar="udp" max="500" value="{{ [conn_udp, 500]|min }}"></progress></div>
+    </div></div>
+  </div>
+  <section class="panel rules-panel">{% include '_rules_table.html' %}</section>
+</div>
+{% include '_dialogs.html' %}
+{% endblock %}

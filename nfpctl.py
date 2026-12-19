@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-DEFAULT_ENV_FILE = "/etc/nft-forward-panel.env"
+DEFAULT_ENV_FILE = "/etc/mochi-forward-panel.env"
 ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 

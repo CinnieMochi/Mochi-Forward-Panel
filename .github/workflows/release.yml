@@ -46,38 +46,38 @@ jobs:
 
       - name: Build release archive and checksum
         run: |
-          mkdir -p dist/nft-forward-panel
-          rsync -a ./ dist/nft-forward-panel/ \
+          mkdir -p dist/mochi-forward-panel
+          rsync -a ./ dist/mochi-forward-panel/ \
             --exclude .git --exclude .github --exclude dist \
             --exclude .venv --exclude .preview-data \
             --exclude __pycache__ --exclude '*.pyc' --exclude '*.db*'
-          tar -C dist -czf dist/nft-forward-panel.tar.gz nft-forward-panel
+          tar -C dist -czf dist/mochi-forward-panel.tar.gz mochi-forward-panel
           cd dist
-          sha256sum nft-forward-panel.tar.gz > nft-forward-panel.tar.gz.sha256
+          sha256sum mochi-forward-panel.tar.gz > mochi-forward-panel.tar.gz.sha256
 
       - name: Verify archive layout and checksum
         run: |
           set -euo pipefail
           cd dist
-          sha256sum -c nft-forward-panel.tar.gz.sha256
-          listing=$(tar -tzf nft-forward-panel.tar.gz)
+          sha256sum -c mochi-forward-panel.tar.gz.sha256
+          listing=$(tar -tzf mochi-forward-panel.tar.gz)
           for path in \
-            nft-forward-panel/app.py \
-            nft-forward-panel/wsgi.py \
-            nft-forward-panel/requirements.txt \
-            nft-forward-panel/install.sh \
-            nft-forward-panel/nft.sh \
-            nft-forward-panel/nfpctl.py \
-            nft-forward-panel/deploy/nft-forward-panel.service \
-            nft-forward-panel/templates/base.html \
-            nft-forward-panel/static/js/app.js \
-            nft-forward-panel/tests/test_nft_manager.py; do
+            mochi-forward-panel/app.py \
+            mochi-forward-panel/wsgi.py \
+            mochi-forward-panel/requirements.txt \
+            mochi-forward-panel/install.sh \
+            mochi-forward-panel/nft.sh \
+            mochi-forward-panel/nfpctl.py \
+            mochi-forward-panel/deploy/mochi-forward-panel.service \
+            mochi-forward-panel/templates/base.html \
+            mochi-forward-panel/static/js/app.js \
+            mochi-forward-panel/tests/test_nft_manager.py; do
             grep -qx "$path" <<<"$listing" || { echo "missing from archive: $path"; exit 1; }
           done
-          if grep -q '^nft-forward-panel/\.git/' <<<"$listing"; then
+          if grep -q '^mochi-forward-panel/\.git/' <<<"$listing"; then
             echo "archive must not contain .git"; exit 1
           fi
-          if grep -q '^nft-forward-panel/\.github/' <<<"$listing"; then
+          if grep -q '^mochi-forward-panel/\.github/' <<<"$listing"; then
             echo "archive must not contain .github"; exit 1
           fi
           echo "archive layout verified ($(wc -l <<<"$listing") entries)"
@@ -87,13 +87,13 @@ jobs:
         uses: softprops/action-gh-release@b4309332981a82ec1c5618f44dd2e27cc8bfbfda # v3.0.0
         with:
           files: |
-            dist/nft-forward-panel.tar.gz
-            dist/nft-forward-panel.tar.gz.sha256
+            dist/mochi-forward-panel.tar.gz
+            dist/mochi-forward-panel.tar.gz.sha256
           generate_release_notes: true
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: nft-forward-panel-${{ github.sha }}
+          name: mochi-forward-panel-${{ github.sha }}
           path: |
-            dist/nft-forward-panel.tar.gz
-            dist/nft-forward-panel.tar.gz.sha256
+            dist/mochi-forward-panel.tar.gz
+            dist/mochi-forward-panel.tar.gz.sha256

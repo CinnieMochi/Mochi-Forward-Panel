@@ -1,12 +1,11 @@
 {% extends 'base.html' %}
+{% from '_icons.html' import phead %}
 {% set titles = {'bandwidth':'带宽记录','traffic':'流量统计','connections':'实时连接'} %}
 {% block title %}{{ titles[kind] }} · Mochi Forward{% endblock %}{% block page_name %}{{ titles[kind] }}{% endblock %}
 {% block content %}
-<section class="page-heading">
-  <div><p class="eyebrow">MONITORING</p><h1>{{ titles[kind] }}</h1><p class="muted">{{ '查看下行（目标→客户端）与上行（客户端→目标）实时速率及归档趋势。' if kind == 'bandwidth' else '查看整点区间的下行与上行流量消耗。' if kind == 'traffic' else '展示每条转发规则当前活跃连接数。' }}</p></div>
-  {% if kind != 'connections' %}<div class="segmented" data-range data-kind="{{ kind }}">{% if kind == 'bandwidth' %}<button class="active" data-range-value="live">实时</button>{% endif %}<button class="{{ 'active' if kind == 'traffic' else '' }}" data-range-value="1">24 小时</button><button data-range-value="7">7 天</button><button data-range-value="30">30 天</button></div>{% endif %}
-</section>
-<section class="metric-grid compact live-overview analytics-overview" data-overview-url="{{ url_for('overview_api') }}" data-analytics-kind="{{ kind }}">
+{% set _sub = '查看下行（目标→客户端）与上行（客户端→目标）实时速率及归档趋势。' if kind == 'bandwidth' else '查看整点区间的下行与上行流量消耗。' if kind == 'traffic' else '展示每条转发规则当前活跃连接数。' %}
+{% call phead(kind, (('全站' ~ titles[kind]) if scope_all else titles[kind]), _sub) %}{% if kind != 'connections' %}<div class="segmented" data-range data-kind="{{ kind }}">{% if kind == 'bandwidth' %}<button class="active" data-range-value="live">实时</button>{% endif %}<button class="{{ 'active' if kind == 'traffic' else '' }}" data-range-value="1">24 小时</button><button data-range-value="7">7 天</button><button data-range-value="30">30 天</button><button data-range-value="60">60 天</button></div>{% endif %}{% endcall %}
+<section class="metric-grid compact live-overview analytics-overview" data-overview-url="{{ url_for('overview_api') }}{% if scope_all %}?scope=all{% endif %}" data-analytics-kind="{{ kind }}">
   {% if kind == 'connections' %}
   <div class="metric-card"><span>实时 TCP</span><strong data-metric="tcp-connections">0</strong></div>
   <div class="metric-card"><span>实时 UDP</span><strong data-metric="udp-connections">0</strong></div>
@@ -20,16 +19,16 @@
   {% else %}
   <div class="metric-card"><span>实时下行</span><strong data-metric="rx">0 B/s</strong></div>
   <div class="metric-card"><span>实时上行</span><strong data-metric="tx">0 B/s</strong></div>
-  <div class="metric-card"><span>本期流量</span><strong data-metric="monthly">0 B</strong></div>
+  <div class="metric-card"><span>今日流量</span><strong data-metric="today-bytes">0 B</strong></div>
   <div class="metric-card connections-card"><span>当前连接</span><strong data-metric="connections">0</strong><svg class="connections-sparkline" data-connections-sparkline viewBox="0 0 76 38" preserveAspectRatio="none" aria-hidden="true" focusable="false"><path class="sparkline-area"></path><path class="sparkline-line"></path></svg></div>
   {% endif %}
 </section>
 {% if kind != 'connections' %}
-<section class="panel chart-panel" data-history-url="{{ url_for('history_api') }}" data-chart-kind="{{ kind }}">
+<section class="panel chart-panel" data-history-url="{{ url_for('history_api') }}{% if scope_all %}?scope=all{% endif %}" data-chart-kind="{{ kind }}">
   <div class="panel-heading"><div><h2>{{ '下行 / 上行带宽趋势' if kind == 'bandwidth' else '下行 / 上行区间流量消耗' }}</h2><p data-chart-caption>{{ '当前实时' if kind == 'bandwidth' else '最近 24 小时' }}</p></div><div class="legend"><span class="in">下行</span><span class="out">上行</span></div></div>
   <div class="chart-wrap"><canvas id="history-chart" aria-label="{{ titles[kind] }}图表"></canvas><div class="chart-empty">暂无统计数据</div></div>
   <div class="history-table table-wrap"><table><thead><tr><th>时间区间</th><th>下行</th><th>上行</th><th>合计（下行 + 上行）</th></tr></thead><tbody data-history-body></tbody></table></div>
-  <div class="history-pagination">
+  <div class="history-pagination" data-history-pagination>
     <div class="history-page-size">
       <label>每页显示：<select class="page-size-select">
         <option value="30">30 条</option>

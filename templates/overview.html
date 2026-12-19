@@ -1,0 +1,117 @@
+{% extends 'base.html' %}
+{% from '_icons.html' import icon %}
+{% block title %}概览 · Mochi Forward{% endblock %}{% block page_name %}概览{% endblock %}
+{% block content %}
+<div class="overview" data-overview-url="{{ url_for('overview_api') }}">
+  <section class="banner">
+    <div class="banner__main">
+      <div class="banner__avatar">{% if avatar_ok %}<img class="banner__avatar-img" src="{{ url_for('avatar_upload', filename=user.avatar_filename) }}" alt="{{ user.username }} 的头像">{% else %}{{ user.username[0]|upper }}{% endif %}</div>
+      <div class="banner__meta">
+        <h1 data-time-greeting data-username="{{ user.username }}">你好，{{ user.username }}</h1>
+        <div class="banner__tags"><span class="role-badge">{{ '管理员' if user.role == 'admin' else '普通用户' }}</span><span class="banner__sub">欢迎回来，这里是你的账户与流量概览</span></div>
+      </div>
+    </div>
+    <div class="banner__balance"><span class="banner__balance-label">使用到期时间</span><strong class="banner__balance-val">{{ ov.cycle_end_label }}</strong></div>
+  </section>
+
+  <div class="stat-row">
+    <div class="stat-card"><span class="stat-ico ico-green"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linejoin="round"><path d="M27 4L10 27h11l-2 17 18-24H27z"/></svg></span><div><span class="stat-label">可用流量合计</span><strong class="stat-value">{{ ov.available_label }}</strong><small>剩余配额 + 流量包</small></div></div>
+    <div class="stat-card"><span class="stat-ico ico-blue"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linejoin="round"><path d="M24 5c6 8 12 13 12 21a12 12 0 0 1-24 0c0-5 3-9 7-13 2 4 5 4 5-8z"/></svg></span><div><span class="stat-label">当前周期剩余</span><strong class="stat-value">{{ ov.remaining_label }}</strong><small>本期剩余流量</small></div></div>
+    <a class="stat-card" href="{{ url_for('packages_page') }}"><span class="stat-ico ico-purple"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"><circle cx="24" cy="24" r="18"/><path d="M24 14v10l7 4"/></svg></span><div><span class="stat-label">已叠加流量包</span><strong class="stat-value">{{ ov.package_count }} 个</strong><small>点击查看我的流量包 →</small></div></a>
+    <div class="stat-card"><span class="stat-ico ico-orange"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"><path d="M10 38V28M20 38V18M30 38V12M40 38V6"/></svg></span><div><span class="stat-label">累计已用</span><strong class="stat-value" data-metric="total-used">{{ ov.lifetime_label }}</strong><small>全部周期累计</small></div></div>
+  </div>
+
+  <div class="ov-main-row">
+    <section class="card ov-cycle">
+      <div class="panel-heading"><div class="ph-title"><svg class="panel-ico" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M24 5c7 8 13 13 13 21a13 13 0 0 1-26 0c0-6 4-10 8-14 1 5 3 5 5-7z"/></svg><h2>当前周期</h2></div><a class="link-more" href="{{ url_for('packages_page') }}">全部流量包 ›</a></div>
+      <div class="cycle-main">
+        <div class="ring-wrap"><svg class="ring-svg" viewBox="0 0 42 42" aria-hidden="true"><circle class="ring-track" cx="21" cy="21" r="18" pathLength="100"/><circle class="ring-val" cx="21" cy="21" r="18" pathLength="100" stroke-dasharray="{{ ov.used_percent }} 100"/></svg><div class="ring-copy"><span>{{ ov.used_percent_text }}%</span><small>已使用</small></div></div>
+        <div class="cycle-info">
+          <div class="cycle-title"><strong>本期额度</strong><span class="tag-green">使用中</span></div>
+          <div class="cycle-big"><strong>{{ ov.remaining_label }}</strong><span>剩余 / 共 {{ ov.cycle_total_label }}</span></div>
+          <div class="cycle-kv-grid">
+            <div><span><svg class="kv-ico" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><circle cx="24" cy="24" r="18"/><path d="M24 13v11l8 5"/></svg>到期时间</span><b>{{ ov.cycle_end_label }}{% if ov.days_left is not none %} <span class="{{ 'tag-blue' if ov.days_left >= 15 else ('tag-yellow' if ov.days_left >= 7 else 'tag-red') }}">剩 {{ ov.days_left }} 天</span>{% endif %}</b></div>
+            <div><span><svg class="kv-ico" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M27 4L10 27h11l-2 17 18-24H27z"/></svg>限速</span><b>{% if user.default_inbound_mbps %}{{ user.default_inbound_mbps }} Mbps{% else %}不限{% endif %}</b></div>
+            <div><span><svg class="kv-ico" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 28a7 7 0 0 0 10 0l7-7a7 7 0 0 0-10-10l-2 2"/><path d="M28 20a7 7 0 0 0-10 0l-7 7a7 7 0 0 0 10 10l2-2"/></svg>连接数</span><b>{% if user.max_connections %}{{ user.max_connections }} 连接{% else %}不限{% endif %}</b></div>
+            <div><span><svg class="kv-ico" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M10 14h28M10 24h28M10 34h18"/></svg>可建规则条数</span><b>{{ ov.rule_left }} 条</b></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card ov-rulequota">
+      <div class="panel-heading"><div class="ph-title"><svg class="panel-ico" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 17h34M33 9l8 8-8 8M42 31H8M15 23l-8 8 8 8"/></svg><h2>规则用量</h2></div><span class="link-more">›</span></div><a class="rq-link" href="{{ url_for('rules_page') }}" aria-label="查看转发规则"></a>
+      <div class="rq-body">
+        <div class="rq-num"><strong>{{ ov.rule_count }}</strong><span>/ {{ user.max_rules if user.max_rules else '不限' }} 条</span></div>
+        <progress class="bar" max="100" value="{{ ov.rule_percent }}"></progress>
+        <p>{% if user.max_rules and ov.rule_count >= user.max_rules %}已达到规则上限{% else %}还可创建 {{ ov.rule_left }} 条转发规则{% endif %}</p>
+      </div>
+    </section>
+  </div>
+
+  <section class="section">
+    <div class="section__head"><h3>流量包</h3><span class="section__hint">当前周期内的叠加流量包</span></div>
+    {% if packages %}
+    <div class="qpack-grid">
+      {% for p in packages %}
+      <a class="qpack" href="{{ url_for('packages_page') }}">
+        <div class="qpack__top"><strong>{{ p.label }}</strong><span class="tag-green">{{ '已用完' if p.exhausted else '使用中' }}</span></div>
+        <div class="qpack__big"><strong>{{ p.used_label }}</strong><span>已用 / {{ p.label }}</span></div>
+        <span class="qpack__meta">到期 {{ p.expires_at|expiry_time }}</span>
+      </a>
+      {% endfor %}
+    </div>
+    {% elif not other_packages %}
+    <p class="muted-hint">本周期暂无叠加流量包，基础配额可单独使用。</p>
+    {% endif %}
+    {% if other_packages %}
+    <div class="qpack-grid" style="margin-top:12px">
+      {% for op in other_packages %}
+      <div class="qpack">
+        <div class="qpack__top"><strong>{{ op.label }} 流量包</strong><span class="tag-green">使用中</span></div>
+        <div class="qpack__big"><strong>{{ op.label }}</strong><span>可用 / 到期 {{ op.expires_at }}</span></div>
+        <span class="qpack__meta">{{ op.note or '叠加流量包' }} · 创建于 {{ op.created_at }}</span>
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}
+    {% if past_packages %}
+    <div class="section__head" style="margin-top:14px"><h3>历史流量包（{{ past_packages|length }}）</h3></div>
+    <div class="qpack-grid">
+      {% for pk in past_packages %}
+      <div class="qpack qpack--past">
+        <div class="qpack__top"><strong>{{ (pk.bytes / 1073741824)|round(2) }} GB 流量包</strong><span class="tag-expired">已过期</span></div>
+        <div class="qpack__big"><strong>{{ pk.bytes|bytes_label }}</strong><span>总量 / 到期 {{ pk.expires_at }}</span></div>
+        <span class="qpack__meta">创建于 {{ pk.created_at }}</span>
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}
+  </section>
+
+  <section class="card">
+    <div class="panel-heading"><div><h2>实时状态</h2><p>每秒刷新 · 下行 = 目标→客户端，上行 = 客户端→目标</p></div></div>
+    <div class="live-grid cols-4">
+      <div><span>实时下行带宽</span><strong data-metric="rx">0 B/s</strong></div>
+      <div><span>实时上行带宽</span><strong data-metric="tx">0 B/s</strong></div>
+      <div><span>当前连接</span><strong data-metric="connections">0</strong></div>
+      <div><span>今日流量</span><strong data-metric="today-bytes">0 B</strong></div>
+    </div>
+    <div class="ov-bw-chart chart-wrap" data-chart-kind="bandwidth">
+      <canvas id="history-chart" aria-label="实时带宽图表"></canvas>
+      <div class="chart-empty">暂无实时带宽数据</div>
+    </div>
+    <span data-range hidden><button class="active" type="button" data-range-value="live"></button></span>
+  </section>
+
+  <section class="section">
+    <div class="section__head"><h3>快捷操作</h3><span class="section__hint">常用入口</span></div>
+    <div class="quick-grid">
+      <a class="quick-item" href="{{ url_for('rules_page') }}"><span class="quick-item__ico ico-green"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"><path d="M6 17h34M33 9l8 8-8 8M42 31H8M15 23l-8 8 8 8"/></svg></span><span class="quick-item__text"><strong>管理转发规则</strong><small>配置与查看你的转发</small></span><span class="quick-item__chev">›</span></a>
+      <a class="quick-item" href="{{ url_for('packages_page') }}"><span class="quick-item__ico ico-blue"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linejoin="round"><path d="M8 20h32v20H8zM6 12h36v8H6zM24 12v28"/></svg></span><span class="quick-item__text"><strong>我的流量包</strong><small>查看叠加流量包</small></span><span class="quick-item__chev">›</span></a>
+      <a class="quick-item" href="{{ url_for('nodes_page') }}"><span class="quick-item__ico ico-purple"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4"><rect x="7" y="8" width="34" height="13" rx="2"/><rect x="7" y="27" width="34" height="13" rx="2"/></svg></span><span class="quick-item__text"><strong>可用节点</strong><small>查看节点状态</small></span><span class="quick-item__chev">›</span></a>
+      <a class="quick-item" href="{{ url_for('profile') }}"><span class="quick-item__ico ico-orange"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"><circle cx="24" cy="15" r="8"/><path d="M7 40c0-5 4-9 9-9h16c5 0 9 4 9 9v2H7z"/></svg></span><span class="quick-item__text"><strong>个人中心</strong><small>账户与用量详情</small></span><span class="quick-item__chev">›</span></a>
+    </div>
+  </section>
+</div>
+{% endblock %}

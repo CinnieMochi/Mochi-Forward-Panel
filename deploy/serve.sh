@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Gunicorn launcher.
 #
-# The bind address comes from PANEL_BIND in /etc/nft-forward-panel.env so the
+# The bind address comes from PANEL_BIND in /etc/mochi-forward-panel.env so the
 # same unit serves both access modes:
 #   https  -> 127.0.0.1:8108   (Caddy terminates TLS in front of it)
 #   http   -> 0.0.0.0:<port>   (panel reached directly on a public port)

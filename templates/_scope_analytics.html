@@ -1,0 +1,30 @@
+{% if kind in ('bandwidth', 'traffic') %}
+<section class="panel chart-panel analytics-embed" data-history-url="{{ url_for('history_api') }}?scope=all" data-chart-kind="{{ kind }}">
+  <div class="panel-heading">
+    <div><h2>全站{{ '带宽记录' if kind == 'bandwidth' else '流量统计' }}</h2><p data-chart-caption>{{ '当前实时' if kind == 'bandwidth' else '最近 24 小时' }}</p></div>
+    <div class="segmented" data-range data-kind="{{ kind }}">{% if kind == 'bandwidth' %}<button class="active" data-range-value="live" type="button">实时</button>{% endif %}<button class="{{ 'active' if kind == 'traffic' else '' }}" data-range-value="1" type="button">24 小时</button><button data-range-value="7" type="button">7 天</button><button data-range-value="30" type="button">30 天</button><button data-range-value="60" type="button">60 天</button></div>
+  </div>
+  <div class="chart-wrap"><canvas id="history-chart" aria-label="全站{{ '带宽' if kind == 'bandwidth' else '流量' }}图表"></canvas><div class="chart-empty">暂无统计数据</div></div>
+{% if kind == '__never__' %}  <section class="metric-grid compact live-overview analytics-overview" data-overview-url="{{ url_for('overview_api') }}?scope=all" data-analytics-kind="{{ kind }}">
+    <div class="metric-card"><span>{{ '实时下行' if kind == 'bandwidth' else '上一整点下行' }}</span><strong {% if kind == 'bandwidth' %}data-metric="rx"{% else %}data-metric="previous-hour-rx"{% endif %}>0 B</strong></div>
+    <div class="metric-card"><span>{{ '实时上行' if kind == 'bandwidth' else '上一整点上行' }}</span><strong {% if kind == 'bandwidth' %}data-metric="tx"{% else %}data-metric="previous-hour-tx"{% endif %}>0 B</strong></div>
+    <div class="metric-card"><span>全站今日流量</span><strong data-metric="today-bytes">0 B</strong></div>
+    <div class="metric-card connections-card"><span>当前连接</span><strong data-metric="connections">0</strong></div>
+  </section>{% endif %}
+  <div class="history-table table-wrap"><table><thead><tr><th>时间区间</th><th>下行</th><th>上行</th><th>合计（下行 + 上行）</th></tr></thead><tbody data-history-body></tbody></table></div>
+  <div class="history-pagination" data-history-pagination>
+    <div class="history-page-size"><label>每页显示：<select class="page-size-select"><option value="30">30 条</option><option value="50">50 条</option><option value="100">100 条</option></select></label></div>
+    <div class="history-page-controls"><span class="history-page-info">共 <span class="total-pages">1</span> 页</span><button class="history-page-button prev-page" type="button" disabled>上一页</button><label class="page-picker-label">第 <select class="page-picker" aria-label="选择页码"><option value="1">1</option></select> 页</label><button class="history-page-button next-page" type="button" disabled>下一页</button></div>
+  </div>
+</section>
+{% else %}
+<div data-overview-url="{{ url_for('overview_api') }}?scope=all">
+<section class="metric-grid compact live-overview analytics-overview" data-analytics-kind="connections">
+  <div class="metric-card"><span>实时 TCP</span><strong data-metric="tcp-connections">0</strong></div>
+  <div class="metric-card"><span>实时 UDP</span><strong data-metric="udp-connections">0</strong></div>
+  <div class="metric-card"><span>转发规则总数</span><strong data-metric="rule-count">0</strong></div>
+  <div class="metric-card connections-card"><span>当前连接</span><strong data-metric="connections">0</strong></div>
+</section>
+
+</div>
+{% endif %}

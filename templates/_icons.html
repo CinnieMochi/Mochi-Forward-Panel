@@ -1,0 +1,25 @@
+{%- macro icon(name) -%}
+{%- if name == 'overview' -%}<svg class="side__icon" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 30a17 17 0 1 1 32 0"/><path d="M24 28l8-9"/><circle cx="24" cy="30" r="3" fill="currentColor" stroke="none"/></svg>
+{%- elif name == 'rules' -%}<svg class="side__icon" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 17h34M33 9l8 8-8 8"/><path d="M42 31H8M15 23l-8 8 8 8"/></svg>
+{%- elif name == 'nodes' -%}<svg class="side__icon" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="8" width="34" height="13" rx="2"/><rect x="7" y="27" width="34" height="13" rx="2"/><path d="M14 14.5h.02M14 33.5h.02"/></svg>
+{%- elif name == 'bandwidth' -%}<svg class="side__icon" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 24h8l5-14 10 28 5-14h10"/></svg>
+{%- elif name == 'traffic' -%}<svg class="side__icon" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 40V24M18 40V12M28 40V20M38 40V8M5 42h38"/></svg>
+{%- elif name == 'connections' -%}<svg class="side__icon" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 28a7 7 0 0 0 10 0l7-7a7 7 0 0 0-10-10l-2 2"/><path d="M28 20a7 7 0 0 0-10 0l-7 7a7 7 0 0 0 10 10l2-2"/></svg>
+{%- elif name == 'packages' -%}<svg class="side__icon" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 20h32v20H8zM6 12h36v8H6z"/><path d="M24 12v28M24 12c-3-7-11-7-11-2s8 2 11 2c3 0 11 3 11-2s-8-5-11 2z"/></svg>
+{%- elif name == 'profile' -%}<svg class="side__icon" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><circle cx="24" cy="15" r="8"/><path d="M7 40c0-5 4-9 9-9h16c5 0 9 4 9 9v2H7z"/></svg>
+{%- elif name == 'audit' -%}<svg class="side__icon" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M24 41H8V6h32v16"/><path d="M16 16h16M16 24h9"/><path d="M30 29h11v13l-5.5-3.5L30 42z"/></svg>
+{%- elif name == 'layers' -%}<svg class="side__icon" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M24 6l18 10-18 10L6 16z"/><path d="M6 26l18 10 18-10"/><path d="M6 34l18 10 18-10" opacity=".55"/></svg>
+{%- elif name == 'users' -%}<svg class="side__icon" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M25 27h-8c-5.5 0-10 4.5-10 10v4h18"/><path d="M32 27v22M21 38h22"/><circle cx="24" cy="15" r="7"/></svg>
+{%- elif name == 'shield' -%}<svg class="side__icon" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M24 6l15 6v11c0 9-6.5 15-15 19-8.5-4-15-10-15-19V12z"/><path d="M17 24l5 5 9-10"/></svg>
+{%- elif name == 'chip' -%}<svg class="side__icon" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><rect x="13" y="13" width="22" height="22" rx="3"/><path d="M19 5v8M29 5v8M19 35v8M29 35v8M5 19h8M5 29h8M35 19h8M35 29h8"/></svg>
+{%- endif -%}
+{%- endmacro %}
+{%- macro phead(iconname, title, subtitle='') -%}
+<section class="page-heading ak-head">
+  <div class="ak-head__left">
+    <span class="ak-head__icon">{{ icon(iconname) }}</span>
+    <div class="ak-head__text"><h1>{{ title }}</h1>{% if subtitle %}<p class="muted">{{ subtitle }}</p>{% endif %}</div>
+  </div>
+  {%- if caller is defined %}<div class="ak-head__right">{{ caller() }}</div>{% endif %}
+</section>
+{%- endmacro %}

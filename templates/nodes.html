@@ -1,0 +1,56 @@
+{% extends 'base.html' %}
+{% block title %}可用节点 · Mochi Forward{% endblock %}{% block page_name %}可用节点{% endblock %}
+{% block content %}
+{% set is_admin = user.role == 'admin' %}
+{% set online_agents = nodes|selectattr('state', 'equalto', 'online')|list|length %}
+{% set total = nodes|length + (1 if is_admin else 0) %}
+{% set online = online_agents + (1 if is_admin else 0) %}
+{% set min_mult = (nodes|map(attribute='multiplier')|min) if nodes else 1 %}
+{% set sum_conn = nodes|sum(attribute='conn_tcp') + nodes|sum(attribute='conn_udp') %}
+{% set sum_tp = nodes|sum(attribute='throughput') %}
+<div class="avail-page" data-nodes-live-url="{{ url_for('nodes_live_api') }}">
+  <header class="avail-head">
+    <div class="avail-head__title">
+      <div class="avail-head__icon"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="8" width="34" height="13" rx="2"/><rect x="7" y="27" width="34" height="13" rx="2"/><path d="M14 14.5h.02M14 33.5h.02"/></svg></div>
+      <div><h2>可用节点</h2><p>选择入口节点创建转发规则，优先看在线状态、倍率、负载与可用端口。</p></div>
+    </div>
+    <div class="avail-head__right">
+      <span class="live-chip"><span class="live-chip__dot"></span> 实时</span>
+      <div class="avail-summary"><span class="dot dot--on"></span><span class="avail-summary__num">{{ online }}</span><span class="avail-summary__sep">/</span><span>{{ total }} 在线</span></div>
+      <a class="button secondary avail-refresh" href="{{ url_for('nodes_page') }}"><svg viewBox="0 0 48 48" width="14" height="14" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M38.8 18A16 16 0 1 0 40 24M40 8v10H30"/></svg> 刷新</a>
+    </div>
+  </header>
+  <section class="node-insights">
+    <div class="insight-item"><span class="insight-item__label">实时吞吐</span><strong data-nsum="throughput">{{ sum_tp|bytes_label }}/s</strong></div>
+    <div class="insight-item"><span class="insight-item__label">最低倍率</span><strong data-nsum="mult">×{{ min_mult }}</strong></div>
+    <div class="insight-item"><span class="insight-item__label">活跃连接</span><strong data-nsum="conn">{{ sum_conn }}</strong></div>
+    <div class="insight-item"><span class="insight-item__label">端口限制</span><strong>{{ nodes|length }}</strong></div>
+  </section>
+  <section class="node-grid node-grid--panel">
+    {% for n in nodes %}
+    {% set m = n.metrics|default({}) %}
+    <article class="node-card" data-node-id="{{ n.id }}">
+      <div class="node-card__top"><span class="node-card__hash">#{{ n.id }}</span><span class="status-chip {{ 'offline' if n.state == 'offline' else ('pending' if n.state == 'pending' else '') }}"><span class="dot"></span>{{ n.state_label }}</span></div>
+      <div class="node-card__main"><div class="node-card__name" title="{{ n.name }}"><span data-emoji>{{ n.name }}</span></div></div>
+      <div class="decision-grid">
+        <div class="decision-item decision-item--hl"><span>流量倍率</span><strong class="nc-mult">×{{ n.multiplier }}</strong></div>
+        <div class="decision-item"><span>可用端口</span><strong>{{ (port_ranges or {}).get(n.id, '未分配') }}</strong></div>
+        <div class="decision-item"><span>活跃连接</span><strong data-nf="conn">{{ n.conn_tcp + n.conn_udp }}</strong></div>
+      </div>
+      <a class="button primary node-card__action" href="{{ url_for('rules_page') }}?node={{ n.id }}">＋ 按此节点建规则</a>
+      <div class="traffic-overview">
+        <div class="traffic-overview__row traffic-overview__row--up"><span class="traffic-overview__side">↑ 上行</span><strong data-nf="up">{{ n.rate_up|default(0)|bytes_label }}/s</strong><span class="traffic-overview__total">累计 {{ (n.total_bytes or 0)|bytes_label }}</span></div>
+        <div class="traffic-overview__row traffic-overview__row--down"><span class="traffic-overview__side">↓ 下行</span><strong data-nf="down">{{ n.rate_down|default(0)|bytes_label }}/s</strong><span class="traffic-overview__total">累计 {{ (n.total_bytes or 0)|bytes_label }}</span></div>
+      </div>
+      <div class="resource-section">
+        {% set cpu_v = m.cpu_pct|default(0)|float %}{% set cpu_c = 'pc-blue' if cpu_v <= 50 else ('pc-yellow' if cpu_v <= 80 else 'pc-red') %}<div class="resource-item"><div class="resource-header"><span>CPU</span><span class="resource-value {{ cpu_c }}" data-nf="cpu">{% if m.cpu_pct is defined %}{{ m.cpu_pct }}%{% else %}—{% endif %}</span></div><progress class="bar resource-progress {{ cpu_c }}" data-nprog="cpu" max="100" value="{{ m.cpu_pct|default(0) }}"></progress></div>
+        {% set mem_v = m.mem_pct|default(0)|float %}{% set mem_c = 'pc-blue' if mem_v <= 50 else ('pc-yellow' if mem_v <= 80 else 'pc-red') %}<div class="resource-item"><div class="resource-header"><span>内存</span><span class="resource-value {{ mem_c }}" data-nf="mem">{% if m.mem_pct is defined %}{{ m.mem_pct }}%{% else %}—{% endif %}</span></div><progress class="bar resource-progress {{ mem_c }}" data-nprog="mem" max="100" value="{{ m.mem_pct|default(0) }}"></progress></div>
+        <div class="resource-item"><div class="resource-header"><span>负载</span><span class="resource-value nc-load" data-nf="load">{{ m.load|default('—') or '—' }}</span></div></div>
+      </div>
+    </article>
+    {% endfor %}
+    {% if not nodes %}<p class="muted-hint">暂无可用节点：管理员尚未给你的账户分配节点，请联系管理员在「节点管理 → 分配用户」中分配。</p>{% endif %}
+    
+  </section>
+</div>
+{% endblock %}

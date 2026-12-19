@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# nft-forward-panel installer.
+# mochi-forward-panel installer.
 #
 #   install / upgrade, pick an access mode (domain+HTTPS or IP+HTTP), switch
 #   between modes later, and uninstall.  All user-facing text is available in
@@ -7,7 +7,7 @@
 
 set -Eeuo pipefail
 
-APP_NAME="nft-forward-panel"
+APP_NAME="mochi-forward-panel"
 INSTALL_DIR="/opt/$APP_NAME"
 DATA_DIR="/var/lib/$APP_NAME"
 ENV_FILE="/etc/$APP_NAME.env"
@@ -88,7 +88,7 @@ load_messages() {
         [summary_status]="状态: systemctl status %s caddy nftables"
         [summary_logs]="日志: journalctl -u %s -u caddy -f"
         [switch_hint]="以后想改成域名 HTTPS，重新运行本脚本并选择 1 即可。"
-        [uninstall_title]="即将卸载 nft-forward-panel"
+        [uninstall_title]="即将卸载 mochi-forward-panel"
         [uninstall_confirm]="确认卸载？数据库默认保留。输入 yes 继续: "
         [uninstall_cancelled]="已取消"
         [uninstall_stopped]="已停止并禁用服务"
@@ -151,7 +151,7 @@ load_messages() {
         [summary_status]="Status: systemctl status %s caddy nftables"
         [summary_logs]="Logs: journalctl -u %s -u caddy -f"
         [switch_hint]="To move to domain+HTTPS later, run this script again and choose 1."
-        [uninstall_title]="about to uninstall nft-forward-panel"
+        [uninstall_title]="about to uninstall mochi-forward-panel"
         [uninstall_confirm]="Proceed? The database is kept by default. Type yes to continue: "
         [uninstall_cancelled]="cancelled"
         [uninstall_stopped]="service stopped and disabled"

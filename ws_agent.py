@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""WebSocket bridge for mochi-agent: one long-lived connection to the node, backed by the local panel HTTP API."""
+import asyncio, hashlib, json, os, sqlite3, urllib.request
+import websockets
+
+PANEL = os.environ.get("NFP_INTERNAL_PANEL", "http://127.0.0.1:8108").rstrip("/")
+DB = os.path.join(os.environ.get("PANEL_DATA_DIR", "/var/lib/mochi-forward-panel"), "panel.db")
+HOST = os.environ.get("NFP_WS_HOST", "127.0.0.1")
+PORT = int(os.environ.get("NFP_WS_PORT", "8109"))
+
+
+def _call(path, token, data=None, method="POST"):
+    body = json.dumps(data).encode() if data is not None else None
+    req = urllib.request.Request(PANEL + path, data=body, headers={"X-Node-Token": token, "Content-Type": "application/json"}, method=method)
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        raw = resp.read().decode()
+        return json.loads(raw) if raw else {}
+
+
+def _authorized(token):
+    h = hashlib.sha256(token.encode()).hexdigest()
+    con = sqlite3.connect(DB, timeout=5)
+    try:
+        row = con.execute("SELECT token_expires_at FROM nodes WHERE token_hash = ?", (h,)).fetchone()
+        if row is None:
+            return False
+        exp = row[0] if not isinstance(row, dict) else row.get("token_expires_at")
+        if exp:
+            try:
+                from datetime import datetime, timezone
+                if datetime.strptime(str(exp), "%Y-%m-%d %H:%M:%S UTC").replace(tzinfo=timezone.utc) <= datetime.now(timezone.utc):
+                    return False
+            except Exception:
+                pass
+        return True
+    except Exception:
+        return False
+    finally:
+        con.close()
+
+
+async def handler(ws):
+    token = ""
+    try:
+        auth = (ws.request.headers.get("Authorization") or "").strip()
+    except Exception:
+        auth = ""
+    if auth.lower().startswith("bearer "):
+        token = auth[7:].strip()
+    if not token or not _authorized(token):
+        await ws.close(code=4401, reason="unauthorized")
+        return
+    loop = asyncio.get_running_loop()
+    last_sha = ""
+    async def pump():
+        nonlocal last_sha
+        while True:
+            try:
+                payload = await loop.run_in_executor(None, lambda: _call("/api/agent/rules", token, None, "GET"))
+                sha = payload.get("nft_sha256") or ""
+                if sha != last_sha:
+                    last_sha = sha
+                    await ws.send(json.dumps({"type": "rules", "nft": payload.get("nft", ""), "nft_sha256": sha, "rules": payload.get("rules", []), "nft_error": payload.get("nft_error", "")}))
+            except Exception:
+                pass
+            await asyncio.sleep(0.5)
+    pump_task = asyncio.create_task(pump())
+    try:
+        async for raw in ws:
+            try:
+                msg = json.loads(raw)
+            except Exception:
+                continue
+            kind = msg.get("type")
+            data = msg.get("data") or {}
+            try:
+                if kind == "report":
+                    await loop.run_in_executor(None, lambda: _call("/api/agent/report", token, data, "POST"))
+                elif kind == "heartbeat":
+                    await loop.run_in_executor(None, lambda: _call("/api/agent/heartbeat", token, data, "POST"))
+            except Exception:
+                pass
+    except Exception:
+        pass
+    finally:
+        pump_task.cancel()
+
+
+async def main():
+    async with websockets.serve(handler, HOST, PORT, ping_interval=10, ping_timeout=10, max_size=2 ** 22):
+        print("mochi-ws listening ws://%s:%s" % (HOST, PORT), flush=True)
+        await asyncio.Future()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

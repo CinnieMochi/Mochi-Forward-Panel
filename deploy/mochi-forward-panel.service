@@ -7,18 +7,18 @@ Wants=network-online.target
 Type=simple
 User=root
 Group=root
-WorkingDirectory=/opt/nft-forward-panel
-EnvironmentFile=/etc/nft-forward-panel.env
+WorkingDirectory=/opt/mochi-forward-panel
+EnvironmentFile=/etc/mochi-forward-panel.env
 # The launcher reads PANEL_BIND, so the same unit works for the HTTPS
 # (127.0.0.1 behind Caddy) and HTTP (public port) access modes.
-ExecStart=/bin/bash /opt/nft-forward-panel/deploy/serve.sh
+ExecStart=/bin/bash /opt/mochi-forward-panel/deploy/serve.sh
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=false
 PrivateTmp=true
 ProtectHome=true
 ProtectSystem=full
-ReadWritePaths=/etc/nftables.d /etc/nftables.conf /etc/sysctl.d /var/lib/nft-forward-panel
+ReadWritePaths=/etc/nftables.d /etc/nftables.conf /etc/sysctl.d /var/lib/mochi-forward-panel
 
 [Install]
 WantedBy=multi-user.target

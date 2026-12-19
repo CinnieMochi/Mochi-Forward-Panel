@@ -21,7 +21,7 @@ from typing import Iterable
 
 
 TABLE_NAME = "port_forward"
-MANAGED_MARKER = "# Managed by nft-forward-panel. Do not edit while the panel is running."
+MANAGED_MARKER = "# Managed by mochi-forward-panel. Do not edit while the panel is running."
 RULE_RE = re.compile(
     r"^\s*tcp\s+dport\s+(?P<listen>\d+)\s+dnat\s+to\s+"
     r"(?P<ip>(?:\d{1,3}\.){3}\d{1,3}):(?P<target>\d+)\s*$"
@@ -41,6 +41,16 @@ class ForwardRule:
     owner_id: int | None = None
     inbound_limit_mbps: int = 0
     outbound_limit_mbps: int = 0
+    protocol: str = "both"
+
+
+def rule_protocols(rule) -> tuple:
+    proto = str(getattr(rule, "protocol", "both") or "both")
+    if proto == "tcp":
+        return ("tcp",)
+    if proto == "udp":
+        return ("udp",)
+    return ("tcp", "udp")
 
 
 class NftManager:
@@ -158,14 +168,10 @@ class NftManager:
             lines.insert(2, f"define LOCAL_IP = {self.local_ipv4()}")
             lines.insert(3, "")
         for rule in sorted_rules:
-            lines.extend(
-                [
-                    "",
-                    f"        # Forward {rule.listen_port} -> {rule.destination_ip}:{rule.destination_port}",
-                    f'        tcp dport {rule.listen_port} counter dnat to {rule.destination_ip}:{rule.destination_port} comment "nfp:nat:{rule.listen_port}"',
-                    f'        udp dport {rule.listen_port} counter dnat to {rule.destination_ip}:{rule.destination_port} comment "nfp:nat:{rule.listen_port}"',
-                ]
-            )
+            lines.append("")
+            lines.append(f"        # Forward {rule.listen_port} -> {rule.destination_ip}:{rule.destination_port}")
+            for protocol in rule_protocols(rule):
+                lines.append(f'        {protocol} dport {rule.listen_port} counter dnat to {rule.destination_ip}:{rule.destination_port} comment "nfp:nat:{rule.listen_port}"')
         lines.extend(
             [
                 "    }",
@@ -175,13 +181,9 @@ class NftManager:
             ]
         )
         for rule in sorted_rules:
-            lines.extend(
-                [
-                    "",
-                    f"        ip daddr {rule.destination_ip} tcp dport {rule.destination_port} ct status dnat snat to $LOCAL_IP",
-                    f"        ip daddr {rule.destination_ip} udp dport {rule.destination_port} ct status dnat snat to $LOCAL_IP",
-                ]
-            )
+            lines.append("")
+            for protocol in rule_protocols(rule):
+                lines.append(f"        ip daddr {rule.destination_ip} {protocol} dport {rule.destination_port} ct status dnat snat to $LOCAL_IP")
         lines.append("    }")
         for rule in sorted_rules:
             for direction, limit_mbps in (
@@ -213,7 +215,7 @@ class NftManager:
         )
         for rule in sorted_rules:
             lines.append("")
-            for protocol in ("tcp", "udp"):
+            for protocol in rule_protocols(rule):
                 lines.append(
                     f"        ct status dnat ct original protocol {protocol} "
                     f"ct original proto-dst {rule.listen_port} counter "
@@ -231,7 +233,7 @@ class NftManager:
         )
         for rule in sorted_rules:
             lines.append("")
-            for protocol in ("tcp", "udp"):
+            for protocol in rule_protocols(rule):
                 lines.append(
                     f"        ct status dnat ct original protocol {protocol} "
                     f"ct original proto-dst {rule.listen_port} counter "
@@ -243,7 +245,7 @@ class NftManager:
         lines.append("        type filter hook forward priority 20; policy accept;")
         for rule in sorted_rules:
             lines.append("")
-            for protocol in ("tcp", "udp"):
+            for protocol in rule_protocols(rule):
                 lines.extend([
                     f"        ip daddr {rule.destination_ip} {protocol} dport {rule.destination_port} ct status dnat ct original protocol {protocol} ct original proto-dst {rule.listen_port} jump nfp_out_{rule.listen_port}",
                     f"        ip saddr {rule.destination_ip} {protocol} sport {rule.destination_port} ct status dnat ct original protocol {protocol} ct original proto-dst {rule.listen_port} jump nfp_in_{rule.listen_port}",
@@ -572,7 +574,7 @@ class NftManager:
         warnings: list[str] = []
         try:
             if self._firewalld_active():
-                for protocol in ("tcp", "udp"):
+                for protocol in rule_protocols(rule):
                     port_spec = f"--add-port={rule.listen_port}/{protocol}"
                     # Update runtime and persistent state independently. A
                     # global reload rebuilds unrelated rules and can interrupt
@@ -584,11 +586,11 @@ class NftManager:
                         ["firewall-cmd", "--permanent", port_spec]
                     )
             elif self._ufw_active():
-                for protocol in ("tcp", "udp"):
+                for protocol in rule_protocols(rule):
                     self._run(["ufw", "allow", f"{rule.listen_port}/{protocol}"])
                     self._run(["ufw", "route", "allow", "proto", protocol, "to", rule.destination_ip, "port", str(rule.destination_port)])
             elif self._iptables_available():
-                for protocol in ("tcp", "udp"):
+                for protocol in rule_protocols(rule):
                     self._iptables_ensure(["INPUT", "-p", protocol, "--dport", str(rule.listen_port), "-j", "ACCEPT"])
                     self._iptables_ensure(["FORWARD", "-d", rule.destination_ip, "-p", protocol, "--dport", str(rule.destination_port), "-j", "ACCEPT"])
                 self._iptables_ensure(["FORWARD", "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "ACCEPT"])
@@ -615,7 +617,7 @@ class NftManager:
             )
             if self._firewalld_active():
                 if remove_local_allowance:
-                    for protocol in ("tcp", "udp"):
+                    for protocol in rule_protocols(rule):
                         port_spec = f"--remove-port={rule.listen_port}/{protocol}"
                         self._run_idempotent_delete(
                             ["firewall-cmd", port_spec],
@@ -628,7 +630,7 @@ class NftManager:
                             absent_markers=(),
                         )
             elif self._ufw_active():
-                for protocol in ("tcp", "udp"):
+                for protocol in rule_protocols(rule):
                     if remove_local_allowance:
                         self._run_idempotent_delete(
                             ["ufw", "--force", "delete", "allow", f"{rule.listen_port}/{protocol}"],
@@ -642,7 +644,7 @@ class NftManager:
                             absent_markers=("non-existent rule", "nonexistent rule"),
                         )
             elif self._iptables_available():
-                for protocol in ("tcp", "udp"):
+                for protocol in rule_protocols(rule):
                     if remove_local_allowance:
                         self._run_idempotent_delete(
                             ["iptables", "-D", "INPUT", "-p", protocol, "--dport", str(rule.listen_port), "-j", "ACCEPT"],

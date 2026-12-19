@@ -1,0 +1,37 @@
+{% extends 'base.html' %}
+{% from '_icons.html' import phead %}
+{% block title %}我的流量包 · Mochi Forward{% endblock %}{% block page_name %}我的流量包{% endblock %}
+{% block content %}
+{% call phead('packages', '我的流量包', '当前周期可用的叠加流量包与历史记录') %}<a class="button secondary" href="{{ url_for('overview') }}">返回概览</a>{% endcall %}
+
+{% if items %}
+<section class="pkg-grid mb16">
+  {% for p in items %}
+  <div class="pkg-card">
+    <span class="pkg-tag">{{ p.label }}</span>
+    <strong class="pkg-num">{{ p.used_label }} <small class="pkg-sub">已用 / {{ p.label }}</small></strong>
+    <progress class="bar" max="100" value="{{ p.percent }}"></progress>
+    <span class="pkg-sub">{% if p.exhausted %}已用完{% else %}剩余 {{ p.remaining_label }}{% endif %}</span>
+    <span class="pkg-sub">到期：{{ p.expires_at|expiry_time }}</span>
+    {% if p.note %}<span class="pkg-sub">备注：{{ p.note }}</span>{% endif %}
+  </div>
+  {% endfor %}
+</section>
+{% else %}
+<section class="panel mb16"><div class="empty-state"><b>本周期暂无叠加流量包</b><p>基础配额可单独使用；管理员或兑换后可在此查看叠加包。</p></div></section>
+{% endif %}
+
+<section class="panel rules-panel">
+  <div class="panel-heading"><div><h2>全部流量包记录</h2><p>共 {{ history|length }} 条</p></div></div>
+  <div class="table-wrap"><table>
+    <thead><tr><th>大小</th><th>所属周期</th><th>到期时间</th><th>备注</th><th>创建时间</th></tr></thead>
+    <tbody>
+    {% for row in history %}
+      <tr><td><strong>{{ row.bytes|bytes_label }}</strong></td><td>{{ row.cycle_start[:10] if row.cycle_start else '—' }}</td><td>{{ row.expires_at|expiry_time }}</td><td>{{ row.note or '—' }}</td><td>{{ row.created_at[:19] if row.created_at else '—' }}</td></tr>
+    {% else %}
+      <tr><td colspan="5">暂无记录</td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+</section>
+{% endblock %}

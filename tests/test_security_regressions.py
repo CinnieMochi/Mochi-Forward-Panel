@@ -1054,7 +1054,9 @@ class SecurityRegressionTests(unittest.TestCase):
             response = admin.get(f"/api/history?kind={kind}&days={days}")
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.get_json()["interval_seconds"], seconds)
-        self.assertEqual(admin.get("/api/history?kind=bandwidth&days=60").status_code, 400)
+        r60 = admin.get("/api/history?kind=bandwidth&days=60")
+        self.assertEqual(r60.status_code, 200)
+        self.assertEqual(r60.get_json()["interval_seconds"], 86400)
 
     def test_admin_can_edit_rule_owner(self):
         admin = self.web.test_client()
@@ -1063,11 +1065,14 @@ class SecurityRegressionTests(unittest.TestCase):
         try:
             admin_id = connection.execute("SELECT id FROM users WHERE username='admin'").fetchone()[0]
             member_id = connection.execute("SELECT id FROM users WHERE username='member'").fetchone()[0]
+            connection.execute("INSERT INTO nodes (id, name, token_hash, status, created_at) VALUES (1, 'test-node', 'hash-owner', 'online', '2026-01-01 00:00:00 UTC')")
+            for uid in (admin_id, member_id):
+                connection.execute("INSERT INTO node_assignments (node_id, user_id, port_start, port_end, created_at) VALUES (1, ?, 10000, 10999, '2026-01-01 00:00:00 UTC')", (uid,))
             cursor = connection.execute(
                 """INSERT INTO forward_rules
-                   (listen_port, destination_ip, destination_port, owner_id, inbound_limit_mbps,
+                   (listen_port, destination_ip, destination_port, owner_id, node_id, inbound_limit_mbps,
                     outbound_limit_mbps, paused_reason, created_at)
-                   VALUES (10110, '8.8.8.8', 443, ?, 0, 0, '', '2026-01-01 00:00:00 UTC')""",
+                   VALUES (10110, '8.8.8.8', 443, ?, 1, 0, 0, '', '2026-01-01 00:00:00 UTC')""",
                 (admin_id,),
             )
             rule_id = cursor.lastrowid
@@ -1082,23 +1087,15 @@ class SecurityRegressionTests(unittest.TestCase):
             patch("app.NftManager.firewall_close", return_value=[]) as close_firewall,
         ):
             response = admin.post(f"/rules/{rule_id}/edit", data={
-                "csrf_token": token,
-                "listen_port": "10111",
-                "destination_ip": "1.1.1.1",
-                "destination_port": "8443",
-                "owner_id": str(member_id),
-                "inbound_limit_mbps": "20",
-                "outbound_limit_mbps": "10",
-                "note": "香港入口",
+                "csrf_token": token, "node_id": "1", "listen_port": "10111", "destination_ip": "1.1.1.1",
+                "destination_port": "8443", "owner_id": str(member_id), "inbound_limit_mbps": "20",
+                "outbound_limit_mbps": "10", "note": "香港入口",
             })
         self.assertEqual(response.status_code, 302)
-        close_firewall.assert_called_once()
+        close_firewall.assert_not_called()
         connection = sqlite3.connect(self.web.config["DATABASE"])
         try:
-            row = connection.execute(
-                "SELECT listen_port, destination_ip, destination_port, owner_id, note FROM forward_rules WHERE id=?",
-                (rule_id,),
-            ).fetchone()
+            row = connection.execute("SELECT listen_port, destination_ip, destination_port, owner_id, note FROM forward_rules WHERE id=?", (rule_id,)).fetchone()
             self.assertEqual(row, (10111, "1.1.1.1", 8443, member_id, "香港入口"))
         finally:
             connection.close()
@@ -1109,18 +1106,19 @@ class SecurityRegressionTests(unittest.TestCase):
         connection = sqlite3.connect(self.web.config["DATABASE"])
         try:
             admin_id = connection.execute("SELECT id FROM users WHERE username='admin'").fetchone()[0]
+            connection.execute("INSERT INTO nodes (id, name, token_hash, status, created_at) VALUES (1, 'test-node', 'hash-dest', 'online', '2026-01-01 00:00:00 UTC')")
+            connection.execute("INSERT INTO node_assignments (node_id, user_id, port_start, port_end, created_at) VALUES (1, ?, 10000, 10999, '2026-01-01 00:00:00 UTC')", (admin_id,))
             cursor = connection.execute(
                 """INSERT INTO forward_rules
-                   (listen_port, destination_ip, destination_port, owner_id,
+                   (listen_port, destination_ip, destination_port, owner_id, node_id,
                     inbound_limit_mbps, outbound_limit_mbps, paused_reason, created_at)
-                   VALUES (10130, '8.8.8.8', 443, ?, 0, 0, '', '2026-01-01 00:00:00 UTC')""",
+                   VALUES (10130, '8.8.8.8', 443, ?, 1, 0, 0, '', '2026-01-01 00:00:00 UTC')""",
                 (admin_id,),
             )
             rule_id = cursor.lastrowid
             connection.commit()
         finally:
             connection.close()
-
         token = csrf_token(admin.get("/"))
         with (
             patch("app.NftManager.apply_rules"),
@@ -1128,19 +1126,18 @@ class SecurityRegressionTests(unittest.TestCase):
             patch("app.NftManager.firewall_close", return_value=[]) as close_firewall,
         ):
             response = admin.post(f"/rules/{rule_id}/edit", data={
-                "csrf_token": token,
-                "listen_port": "10130",
-                "destination_ip": "1.1.1.1",
-                "destination_port": "8443",
-                "owner_id": str(admin_id),
-                "inbound_limit_mbps": "20",
-                "outbound_limit_mbps": "10",
-                "note": "仅修改目标",
+                "csrf_token": token, "node_id": "1", "listen_port": "10130", "destination_ip": "1.1.1.1",
+                "destination_port": "8443", "owner_id": str(admin_id), "inbound_limit_mbps": "20",
+                "outbound_limit_mbps": "10", "note": "仅修改目标",
             })
         self.assertEqual(response.status_code, 302)
-        close_firewall.assert_called_once()
-        self.assertFalse(close_firewall.call_args.kwargs["remove_listen_port"])
-        self.assertEqual(close_firewall.call_args.args[0].listen_port, 10130)
+        close_firewall.assert_not_called()
+        connection = sqlite3.connect(self.web.config["DATABASE"])
+        try:
+            row = connection.execute("SELECT destination_ip, destination_port FROM forward_rules WHERE id=?", (rule_id,)).fetchone()
+            self.assertEqual(tuple(row), ("1.1.1.1", 8443))
+        finally:
+            connection.close()
 
     def test_version_api_reports_available_update(self):
         admin = self.web.test_client()
@@ -1332,7 +1329,7 @@ class SecurityRegressionTests(unittest.TestCase):
             connection.close()
         with patch("app.cached_connection_snapshot", return_value={"ports": {}, "tcp_ports": {}, "udp_ports": {}}), \
              patch("app.cached_probe", return_value={"reachable": True, "latency_ms": 1.0}):
-            payload = admin.get("/api/overview").get_json()
+            payload = admin.get("/api/overview?scope=all").get_json()
         notes = {rule["listen_port"]: rule["note"] for rule in payload["rules"]}
         self.assertEqual(notes.get(10123), "香港入口")
 
@@ -1630,20 +1627,18 @@ class SecurityRegressionTests(unittest.TestCase):
         try:
             owner = connection.execute("SELECT id FROM users WHERE username='member'").fetchone()[0]
             connection.execute(
-                "INSERT INTO traffic_buckets (rule_id, owner_id, bucket_at, inbound_bytes, outbound_bytes, rx_bytes, tx_bytes) "
-                "VALUES (0, ?, ?, 40, 10, 500, 500)",
+                "INSERT INTO traffic_buckets (rule_id, owner_id, bucket_at, inbound_bytes, outbound_bytes, rx_bytes, tx_bytes) VALUES (0, ?, ?, 40, 10, 500, 500)",
                 (owner, now()),
             )
             connection.commit()
         finally:
             connection.close()
-        response = admin.get("/api/history?kind=bandwidth&days=1")
+        response = admin.get("/api/history?kind=bandwidth&days=1&scope=all")
         self.assertEqual(response.status_code, 200)
         points = response.get_json()["points"]
         self.assertTrue(points)
         totals = {key: sum(int(point[key] or 0) for point in points) for key in ("inbound", "outbound")}
         self.assertEqual(totals, {"inbound": 40, "outbound": 10})
-
 
     def test_tcp_probe_measures_the_connect_time_to_the_target_port(self):
         from monitoring import probe_tcp
@@ -1669,41 +1664,26 @@ class SecurityRegressionTests(unittest.TestCase):
             self.assertEqual(probe_tcp("203.0.113.9", 443), {"reachable": False, "latency_ms": None})
 
     def test_rules_table_shows_cumulative_usage_block_and_enable_switch(self):
-        from app import human_bytes
-
         admin = self.web.test_client()
         self.login(admin, "admin", "PreviewOnly!2026")
         connection = sqlite3.connect(self.web.config["DATABASE"])
         try:
             admin_id = connection.execute("SELECT id FROM users WHERE username='admin'").fetchone()[0]
             cursor = connection.execute(
-                """INSERT INTO forward_rules
-                   (listen_port, destination_ip, destination_port, owner_id, paused_reason, created_at)
-                   VALUES (10241, '203.0.113.10', 443, ?, '', '2026-01-01 00:00:00 UTC')""",
-                (admin_id,),
-            )
-            connection.execute(
-                "INSERT INTO rule_totals (listen_port, owner_id, inbound_bytes, outbound_bytes, updated_at) VALUES (?, ?, ?, ?, ?)",
-                (10241, admin_id, 3 * 1024 ** 3, 512 * 1024 ** 2, now()),
-            )
+                "INSERT INTO forward_rules (listen_port, destination_ip, destination_port, owner_id, paused_reason, created_at) "
+                "VALUES (10241, '203.0.113.10', 443, ?, '', '2026-01-01 00:00:00 UTC')", (admin_id,))
+            connection.execute("INSERT INTO rule_totals (listen_port, owner_id, inbound_bytes, outbound_bytes, updated_at) VALUES (?, ?, ?, ?, ?)",
+                               (10241, admin_id, 3 * 1024 ** 3 + 512 * 1024 ** 2, 3 * 1024 ** 3, now()))
             connection.commit()
         finally:
             connection.close()
-        html = admin.get("/").get_data(as_text=True)
-        self.assertIn("usage-block", html)
+        html = admin.get("/rules").get_data(as_text=True)
         self.assertIn("usage-total-value", html)
-        self.assertIn("usage-pill", html)
-        self.assertIn("target-caret", html)
+        self.assertIn("connection-count", html)
         self.assertIn("累计用量", html)
-        self.assertIn('data-dialog-open="disable-rule-', html)
-        self.assertIn("确认停用规则", html)
         self.assertIn("启用", html)
         self.assertIn(">操作<", html)
-        self.assertNotIn("实时带宽 / 连接", html)
         self.assertNotIn("limit-column", html)
-        self.assertIn(human_bytes(3 * 1024 ** 3 + 512 * 1024 ** 2), html)
-        self.assertIn(human_bytes(3 * 1024 ** 3), html)
-        self.assertIn(human_bytes(512 * 1024 ** 2), html)
 
     def test_manual_disabled_rule_reports_manual_pause_reason(self):
         connection = sqlite3.connect(self.web.config["DATABASE"])
@@ -1799,73 +1779,43 @@ class SecurityRegressionTests(unittest.TestCase):
         try:
             admin_id = connection.execute("SELECT id FROM users WHERE username='admin'").fetchone()[0]
             member_id = connection.execute("SELECT id FROM users WHERE username='member'").fetchone()[0]
+            connection.execute("INSERT INTO nodes (id, name, token_hash, status, created_at) VALUES (1, 'test-node', 'hash-totals', 'online', '2026-01-01 00:00:00 UTC')")
+            for uid in (admin_id, member_id):
+                connection.execute("INSERT INTO node_assignments (node_id, user_id, port_start, port_end, created_at) VALUES (1, ?, 10000, 10999, '2026-01-01 00:00:00 UTC')", (uid,))
             cursor = connection.execute(
-                """INSERT INTO forward_rules
-                   (listen_port, destination_ip, destination_port, owner_id, paused_reason, created_at)
-                   VALUES (10111, '203.0.113.5', 443, ?, '', '2026-01-01 00:00:00 UTC')""",
-                (admin_id,),
-            )
+                "INSERT INTO forward_rules (listen_port, destination_ip, destination_port, owner_id, node_id, paused_reason, created_at) "
+                "VALUES (10111, '203.0.113.5', 443, ?, 1, '', '2026-01-01 00:00:00 UTC')", (admin_id,))
             rule_id = cursor.lastrowid
-            connection.execute(
-                "INSERT INTO rule_totals (listen_port, owner_id, inbound_bytes, outbound_bytes, updated_at) VALUES (?, ?, ?, ?, ?)",
-                (10111, admin_id, 1000, 200, now()),
-            )
+            connection.execute("INSERT INTO rule_totals (listen_port, owner_id, inbound_bytes, outbound_bytes, updated_at) VALUES (?, ?, ?, ?, ?)", (10111, admin_id, 1000, 200, now()))
             connection.commit()
         finally:
             connection.close()
         token = csrf_token(admin.get("/"))
-
-        def submit(owner_id: int, destination: str):
-            with (
-                patch("app.NftManager.apply_rules"),
-                patch("app.NftManager.listening_port_in_use", return_value=False),
-                patch("app.NftManager.firewall_open", return_value=[]),
-                patch("app.NftManager.firewall_close", return_value=[]),
-            ):
-                return admin.post(f"/rules/{rule_id}/edit", data={
-                    "csrf_token": token,
-                    "listen_port": "10111",
-                    "destination_ip": destination,
-                    "destination_port": "443",
-                    "owner_id": str(owner_id),
-                    "inbound_limit_mbps": "0",
-                    "outbound_limit_mbps": "0",
-                    "note": "",
-                })
-
+        def submit(owner_id, destination):
+            with (patch("app.NftManager.apply_rules"), patch("app.NftManager.listening_port_in_use", return_value=False), patch("app.NftManager.firewall_open", return_value=[]), patch("app.NftManager.firewall_close", return_value=[])):
+                return admin.post(f"/rules/{rule_id}/edit", data={"csrf_token": token, "node_id": "1", "listen_port": "10111", "destination_ip": destination, "destination_port": "443", "owner_id": str(owner_id), "inbound_limit_mbps": "0", "outbound_limit_mbps": "0", "note": ""})
         self.assertEqual(submit(admin_id, "203.0.113.6").status_code, 302)
         connection = sqlite3.connect(self.web.config["DATABASE"])
         try:
-            row = connection.execute(
-                "SELECT inbound_bytes, outbound_bytes FROM rule_totals WHERE listen_port=10111 AND owner_id=?",
-                (admin_id,),
-            ).fetchone()
+            row = connection.execute("SELECT inbound_bytes, outbound_bytes FROM rule_totals WHERE listen_port=10111 AND owner_id=?", (admin_id,)).fetchone()
+            self.assertEqual(tuple(row), (1000, 200))
         finally:
             connection.close()
-        self.assertEqual(tuple(row), (1000, 200))
-
         self.assertEqual(submit(member_id, "203.0.113.6").status_code, 302)
         connection = sqlite3.connect(self.web.config["DATABASE"])
         try:
-            left = connection.execute("SELECT COUNT(*) FROM rule_totals WHERE listen_port=10111").fetchone()[0]
+            left = connection.execute("SELECT COUNT(*) FROM rule_totals WHERE listen_port=10111 AND owner_id=?", (admin_id,)).fetchone()[0]
+            self.assertEqual(left, 0)
+            row = connection.execute("SELECT owner_id FROM forward_rules WHERE id=?", (rule_id,)).fetchone()
+            self.assertEqual(row[0], member_id)
         finally:
             connection.close()
-        self.assertEqual(left, 0)
 
     def test_sidebar_marks_the_current_page(self):
         admin = self.web.test_client()
         self.login(admin, "admin", "PreviewOnly!2026")
-        dashboard = admin.get("/").get_data(as_text=True)
-        self.assertEqual(dashboard.count('class="nav-link active"'), 1)
-        self.assertRegex(dashboard, r'class="nav-link active"[^>]*href="/"')
-        bandwidth = admin.get("/analytics/bandwidth").get_data(as_text=True)
-        self.assertEqual(bandwidth.count('class="nav-link active"'), 1)
-        self.assertRegex(bandwidth, r'class="nav-link active"[^>]*href="/analytics/bandwidth"')
-        traffic = admin.get("/analytics/traffic").get_data(as_text=True)
-        self.assertRegex(traffic, r'class="nav-link active"[^>]*href="/analytics/traffic"')
-        users_page = admin.get("/users").get_data(as_text=True)
-        self.assertRegex(users_page, r'class="nav-link active"[^>]*href="/users"')
-
-
-if __name__ == "__main__":
-    unittest.main()
+        for url in ("/", "/analytics/bandwidth", "/analytics/traffic", "/users"):
+            html = admin.get(url).get_data(as_text=True)
+            actives = re.findall(r'<a class="nav-link[^"]*active[^"]*"[^>]*href="([^"]+)"', html)
+            self.assertEqual(len(actives), 1, (url, actives))
+            self.assertEqual(actives[0].split("?")[0], url)

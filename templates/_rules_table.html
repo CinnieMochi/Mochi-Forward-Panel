@@ -1,0 +1,44 @@
+{% set admin_view = admin_view|default(false) %}
+<div class="table-wrap"><table class="rules-table">
+  <thead><tr>
+    <th class="rule-column">规则</th>
+    <th class="entry-column">入口</th>
+    <th class="target-column">目标地址</th>
+    <th class="rate-column">累计用量</th>
+    <th class="enable-column">启用</th>
+    <th class="actions-column">操作</th>
+  </tr></thead>
+  <tbody>
+  {% for rule in rules %}
+    {% set t = rule_totals.get((rule.listen_port, rule.owner_id), (0, 0)) %}
+    <tr data-rule-id="{{ rule.id }}">
+      <td class="rule-column">
+        <span class="rule-name{% if not rule.note %} none{% endif %}" title="{{ rule.note }}" data-emoji>{{ rule.note or '未备注' }}</span>
+        {% set st = (stats_map or {}).get((rule.node_id|int, rule.listen_port)) %}
+        <div class="rule-latency">{% if rule.paused_reason %}<span class="connectivity paused"><i></i><b>{{ rule.paused_reason|pause_label }}</b></span>{% elif st and st.latency is not none %}<span class="connectivity ok"><i></i><b>{{ '%.1f'|format(st.latency) }} ms</b></span>{% else %}<span class="connectivity pending"><i></i><b>无延迟</b></span>{% endif %}</div>
+        {% if admin_view %}<small class="rule-owner-name">{{ rule.owner_name }}{% if user.role == 'admin' and not admin_view %} · {{ rule.owner_identity_id }}{% endif %}</small>{% endif %}
+      </td>
+      <td class="entry-column">
+        {% set nd = (nodes_map or {}).get(rule.node_id|int) or {'name': '本机节点', 'ip': '', 'multiplier': 1.0} %}
+        <div class="entry-cell">
+          <div class="entry-node"><span class="dot {{ 'ok' if (nd.state|default('online')) == 'online' else 'offline' }}"></span><span data-emoji>{{ nd.name }}</span></div>
+          <div class="entry-meta"><span class="pill">{{ {'tcp': 'TCP', 'udp': 'UDP'}.get(rule.protocol|default('both'), 'TCP + UDP') }}</span>{% if nd.ip and nd.ip != nd.name %}<button class="copy-btn" type="button" data-copy="{{ nd.ip }}" title="点击复制入口 IP"><code>{{ nd.ip }}</code></button>{% endif %}<button class="copy-btn" type="button" data-copy="{{ rule.listen_port }}" title="点击复制监听端口"><code>{{ rule.listen_port }}</code></button></div>
+        </div>
+      </td>
+      <td class="target-column"><div class="target-wrap"><span class="target-line" tabindex="0"><i class="target-chev">›</i><code>{{ rule.destination_ip }}:{{ rule.destination_port }}</code></span></div></div></td>
+      <td class="rate-column"><div class="usage-block">
+        <div class="usage-total"><span>总计</span><strong class="usage-total-value">{{ (t[0] + t[1])|bytes_label }}</strong></div>
+        <div class="usage-dirs"><b class="out-rate usage-up">上行 ↑ {{ t[1]|bytes_label }}</b><b class="in-rate usage-down">下行 ↓ {{ t[0]|bytes_label }}</b></div>
+        <div class="usage-meta"><span class="usage-pill"><i>⚡</i>实时连接 <b class="connection-count">0</b></span></div>
+      </div></td>
+      <td class="enable-column">{% if not rule.paused_reason %}<button class="switch on" type="button" role="switch" aria-checked="true" aria-label="停用规则 :{{ rule.listen_port }}" title="点击停用" data-dialog-open="disable-rule-{{ rule.id }}"><i></i></button>{% elif rule.paused_reason == 'manual' %}<form method="post" action="{{ url_for('toggle_rule', rule_id=rule.id) }}" class="rule-toggle-form"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="switch" type="submit" role="switch" aria-checked="false" aria-label="启用规则 :{{ rule.listen_port }}" title="点击启用"><i></i></button></form>{% else %}<button class="switch" type="button" role="switch" aria-checked="false" disabled aria-label="启用规则 :{{ rule.listen_port }}" title="{{ rule.paused_reason|pause_label }}（受账户策略限制）"><i></i></button>{% endif %}</td>
+      <td class="actions">
+        <button class="icon-button edit-rule" type="button" data-dialog-open="edit-rule-{{ rule.id }}" title="修改规则" aria-label="修改规则">✎</button>
+        <button class="icon-button danger delete-rule" type="button" data-dialog-open="delete-rule-{{ rule.id }}" title="删除规则" aria-label="删除规则">⌫</button>
+      </td>
+    </tr>
+  {% else %}
+    <tr><td colspan="6"><div class="empty-state"><span>＋</span><b>暂无转发规则</b><p>点击右上角「新建规则」添加第一条规则。</p></div></td></tr>
+  {% endfor %}
+  </tbody>
+</table></div>

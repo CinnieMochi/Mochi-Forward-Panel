@@ -13,7 +13,7 @@
 | 仓库 | `CinnieMochi/Mochi-Forward-Panel`（**公开**） |
 | 默认分支 | `main` |
 | 发布方式 | 推送 `v*` 标签触发 GitHub Actions |
-| 发布产物 | `nft-forward-panel.tar.gz` + `nft-forward-panel.tar.gz.sha256` |
+| 发布产物 | `mochi-forward-panel.tar.gz` + `mochi-forward-panel.tar.gz.sha256` |
 
 仓库必须保持**公开**：安装器通过 `https://github.com/<repo>/releases/` 匿名下载，私有仓库需要额外设计 Token 下载流程。
 
@@ -76,34 +76,34 @@ gh run view <run-id> --repo CinnieMochi/Mochi-Forward-Panel --log-failed
 
 ## 4. 已部署实例的原地升级（推荐）
 
-已经跑起来的机器不要用安装器整机重装：`install.sh` 会重跑 `apt-get`、重写 `/etc/nft-forward-panel.env`、重写 Caddy 片段。只想换程序时用下面的流程，**只动 `/opt`**，不碰数据库、env、Caddy、nftables，中断 2–4 秒，转发不受影响。
+已经跑起来的机器不要用安装器整机重装：`install.sh` 会重跑 `apt-get`、重写 `/etc/mochi-forward-panel.env`、重写 Caddy 片段。只想换程序时用下面的流程，**只动 `/opt`**，不碰数据库、env、Caddy、nftables，中断 2–4 秒，转发不受影响。
 
 ```bash
 TS=$(date +%Y%m%d-%H%M%S)
 TAG=v1.5.3   # 必须是已有的 Release 标签
 
 # 1) 备份：数据库一致性快照 + 程序目录
-sqlite3 /var/lib/nft-forward-panel/panel.db ".backup '/root/nfp-$TS.db'"
-cp -a /opt/nft-forward-panel /opt/nft-forward-panel.backup-$TS
+sqlite3 /var/lib/mochi-forward-panel/panel.db ".backup '/root/nfp-$TS.db'"
+cp -a /opt/mochi-forward-panel /opt/mochi-forward-panel.backup-$TS
 
 # 2) 下载并校验（摘要取自 release API 的 assets[].digest）
 curl -fsSL -o /tmp/nfp.tar.gz \
-  "https://github.com/CinnieMochi/Mochi-Forward-Panel/releases/download/$TAG/nft-forward-panel.tar.gz"
+  "https://github.com/CinnieMochi/Mochi-Forward-Panel/releases/download/$TAG/mochi-forward-panel.tar.gz"
 sha256sum /tmp/nfp.tar.gz   # 必须与 API 返回的摘要一致
 mkdir -p /tmp/nfp-new && tar -xzf /tmp/nfp.tar.gz -C /tmp/nfp-new
 
 # 3) 覆盖程序文件，保留 .venv
-( cd /tmp/nfp-new/nft-forward-panel && tar -cf - --exclude=.venv . ) \
-  | ( cd /opt/nft-forward-panel && tar -xf - )
+( cd /tmp/nfp-new/mochi-forward-panel && tar -cf - --exclude=.venv . ) \
+  | ( cd /opt/mochi-forward-panel && tar -xf - )
 
 # 4) 补齐依赖并重启
-/opt/nft-forward-panel/.venv/bin/pip install -q -r /opt/nft-forward-panel/requirements.txt
-/opt/nft-forward-panel/.venv/bin/pip check
-systemctl restart nft-forward-panel
+/opt/mochi-forward-panel/.venv/bin/pip install -q -r /opt/mochi-forward-panel/requirements.txt
+/opt/mochi-forward-panel/.venv/bin/pip check
+systemctl restart mochi-forward-panel
 
 # 5) 验收
 curl -fsS http://127.0.0.1:8108/healthz
-systemctl is-active nft-forward-panel
+systemctl is-active mochi-forward-panel
 ```
 
 **关键坑**：不要先在别的路径建 venv 再整体改名——`venv/bin/*` 的 shebang 写死了绝对路径，改名后 `systemctl start` 会 `status=203/EXEC`。要么在最终路径建 venv，要么像上面这样复用已有 `.venv`。
@@ -111,10 +111,10 @@ systemctl is-active nft-forward-panel
 回滚（数据库没动过，所以不需要恢复 DB）：
 
 ```bash
-systemctl stop nft-forward-panel
-mv /opt/nft-forward-panel /opt/nfp-failed-$TS
-mv /opt/nft-forward-panel.backup-$TS /opt/nft-forward-panel
-systemctl start nft-forward-panel
+systemctl stop mochi-forward-panel
+mv /opt/mochi-forward-panel /opt/nfp-failed-$TS
+mv /opt/mochi-forward-panel.backup-$TS /opt/mochi-forward-panel
+systemctl start mochi-forward-panel
 ```
 
 > 从 v1.2.1 起也可以在面板左下角点版本号 → 「立即更新」完成同样的流程（自动备份、摘要校验、健康检查失败自动回滚）。
@@ -127,16 +127,16 @@ systemctl start nft-forward-panel
 
 ```bash
 git checkout v1.5.3
-mkdir -p /tmp/nfp-dist/nft-forward-panel
-rsync -a ./ /tmp/nfp-dist/nft-forward-panel/ \
+mkdir -p /tmp/nfp-dist/mochi-forward-panel
+rsync -a ./ /tmp/nfp-dist/mochi-forward-panel/ \
   --exclude .git --exclude .github --exclude dist --exclude .venv \
   --exclude .preview-data --exclude __pycache__ --exclude '*.pyc' --exclude '*.db*'
-tar -C /tmp/nfp-dist -czf /tmp/nfp-dist/nft-forward-panel.tar.gz nft-forward-panel
+tar -C /tmp/nfp-dist -czf /tmp/nfp-dist/mochi-forward-panel.tar.gz mochi-forward-panel
 cd /tmp/nfp-dist
-sha256sum nft-forward-panel.tar.gz > nft-forward-panel.tar.gz.sha256
+sha256sum mochi-forward-panel.tar.gz > mochi-forward-panel.tar.gz.sha256
 
 gh release create v1.5.3 --repo CinnieMochi/Mochi-Forward-Panel --verify-tag \
-  --generate-notes nft-forward-panel.tar.gz nft-forward-panel.tar.gz.sha256
+  --generate-notes mochi-forward-panel.tar.gz mochi-forward-panel.tar.gz.sha256
 ```
 
 `--verify-tag` 保证它只是给**已存在**的标签建 Release，不会顺手新建一个标签。
@@ -156,7 +156,7 @@ print("\n".join(f"{a[\"name\"]}  {a[\"digest\"]}" for a in d["assets"]))'
 
 ```bash
 curl -fsSL -o /tmp/nfp.tar.gz \
-  https://github.com/CinnieMochi/Mochi-Forward-Panel/releases/latest/download/nft-forward-panel.tar.gz
+  https://github.com/CinnieMochi/Mochi-Forward-Panel/releases/latest/download/mochi-forward-panel.tar.gz
 sha256sum /tmp/nfp.tar.gz
 tar -tzf /tmp/nfp.tar.gz | head
 ```
@@ -168,7 +168,7 @@ tar -tzf /tmp/nfp.tar.gz | head
 ## 7. 注意事项
 
 - **不要**用 `curl | bash` 安装。先把 `install.sh` 下载下来看一眼，再以 root 执行。
-- **不要**把 `/etc/nft-forward-panel.env`、生产数据库、头像或备份提交进仓库。
+- **不要**把 `/etc/mochi-forward-panel.env`、生产数据库、头像或备份提交进仓库。
 - **不要**在云安全组放行 `8108`；只放 80/443 和实际业务转发端口。
 - 面板与 Caddy 同机时，`PANEL_TRUSTED_PROXY_COUNT` 必须是 `1`；不经过反代则设 `0`。
 - 标签只增不改：`v1.2.0` 发布后，下一个版本就是 `v1.2.1` 或 `v1.3.0`。

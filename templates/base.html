@@ -5,28 +5,45 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="csrf-token" content="{{ csrf_token }}">
   <title>{% block title %}Mochi Forward{% endblock %}</title>
+  <script src="{{ url_for('static', filename='js/theme-boot.js') }}"></script>
+  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='img/logo.svg') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/panel.css') }}?v={{ panel_version }}Q">
   <script src="{{ url_for('static', filename='vendor/twemoji/twemoji.min.js') }}" defer></script>
-  <script src="{{ url_for('static', filename='js/app.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='js/app.js') }}?v={{ panel_version }}Q" defer></script>
 </head>
 <body>
+{% from '_icons.html' import icon %}
+{%- macro navitem(href, iconname, label, active=False) -%}
+  <a class="nav-link side__item{% if active %} active is-active{% endif %}"{% if active %} aria-current="page"{% endif %} href="{{ href }}">{{ icon(iconname) }}<span class="side__label">{{ label }}</span></a>
+{%- endmacro %}
   {% if user %}
+  {% set ep = request.endpoint %}
+  {% set kind = ((request.view_args or {}).get('kind') or '') if ep == 'analytics' else '' %}
   <aside class="sidebar" id="sidebar">
-    <a class="brand" href="{{ url_for('dashboard') }}"><span class="brand-mark">M</span><span>Mochi<small>Forward Console</small></span></a>
-    {% set analytics_kind = ((request.view_args or {}).get('kind') or '') if request.endpoint == 'analytics' else '' %}
+    <a class="brand" href="{{ url_for('overview') }}"><img class="brand-logo__mark" width="34" height="34" src="{{ url_for('static', filename='img/logo.svg') }}" alt="Mochi"><span class="brand-lockup"><span class="brand-title">Mochi</span><span class="brand-sub">Forward · 转发管理控制台</span></span></a>
     <nav aria-label="主导航">
-      <p>转发</p>
-      <a class="nav-link{% if request.endpoint == 'dashboard' %} active{% endif %}"{% if request.endpoint == 'dashboard' %} aria-current="page"{% endif %} href="{{ url_for('dashboard') }}"><span>◫</span>概览与规则</a>
-      <a class="nav-link{% if analytics_kind == 'bandwidth' %} active{% endif %}"{% if analytics_kind == 'bandwidth' %} aria-current="page"{% endif %} href="{{ url_for('analytics', kind='bandwidth') }}"><span>↕</span>带宽记录</a>
-      <a class="nav-link{% if analytics_kind == 'traffic' %} active{% endif %}"{% if analytics_kind == 'traffic' %} aria-current="page"{% endif %} href="{{ url_for('analytics', kind='traffic') }}"><span>▥</span>流量统计</a>
-      <a class="nav-link{% if analytics_kind == 'connections' %} active{% endif %}"{% if analytics_kind == 'connections' %} aria-current="page"{% endif %} href="{{ url_for('analytics', kind='connections') }}"><span>⌁</span>实时连接</a>
+      <p class="side__group-title">转发</p>
+      {{ navitem(url_for('overview'), 'overview', '概览', ep == 'overview') }}
+      {{ navitem(url_for('rules_page'), 'rules', '转发规则', ep == 'rules_page') }}
+      {{ navitem(url_for('nodes_page'), 'nodes', '可用节点', ep == 'nodes_page') }}
+      <p class="side__group-title">监控</p>
+      {{ navitem(url_for('analytics', kind='bandwidth'), 'bandwidth', '带宽记录', ep == 'analytics' and kind == 'bandwidth') }}
+      {{ navitem(url_for('analytics', kind='traffic'), 'traffic', '流量统计', ep == 'analytics' and kind == 'traffic') }}
+      {{ navitem(url_for('analytics', kind='connections'), 'connections', '实时连接', ep == 'analytics' and kind == 'connections') }}
+      <p class="side__group-title">资产</p>
+      {{ navitem(url_for('packages_page'), 'packages', '我的流量包', ep == 'packages_page') }}
+      <p class="side__group-title">账户</p>
+      {{ navitem(url_for('profile'), 'profile', '个人中心', ep == 'profile') }}
+      {{ navitem(url_for('audit'), 'audit', '操作审计', ep == 'audit') }}
       {% if user.role == 'admin' %}
-      <p>管理</p>
-      <a class="nav-link{% if request.endpoint == 'users' %} active{% endif %}"{% if request.endpoint == 'users' %} aria-current="page"{% endif %} href="{{ url_for('users') }}"><span>◎</span>用户与策略</a>
-      <a class="nav-link{% if request.endpoint == 'audit' %} active{% endif %}"{% if request.endpoint == 'audit' %} aria-current="page"{% endif %} href="{{ url_for('audit') }}"><span>≡</span>操作审计</a>
+      <p class="side__group-title">管理</p>
+      {{ navitem(url_for('admin_overview'), 'bandwidth', '全站概览', ep == 'admin_overview') }}
+      {{ navitem(url_for('users'), 'users', '用户策略', ep == 'users') }}
+      {{ navitem(url_for('admin_rules'), 'layers', '全站转发', ep == 'admin_rules') }}
+      {{ navitem(url_for('admin_audit'), 'shield', '全站审计', ep == 'admin_audit') }}
+      {{ navitem(url_for('admin_nodes'), 'chip', '节点管理', ep == 'admin_nodes') }}
       {% endif %}
-      <p>账户</p>
-      <a class="nav-link{% if request.endpoint == 'profile' %} active{% endif %}"{% if request.endpoint == 'profile' %} aria-current="page"{% endif %} href="{{ url_for('profile') }}"><span>◇</span>个人信息</a>
     </nav>
     <button class="sidebar-status" type="button" data-dialog-open="version-dialog" title="查看版本信息" aria-label="查看版本信息">
       <span class="status-line"><i></i> 控制台运行中</span>
@@ -35,15 +52,29 @@
   </aside>
   <button class="sidebar-backdrop" type="button" aria-label="关闭导航" tabindex="-1"></button>
   <header class="topbar">
-    <button class="icon-button menu-toggle" type="button" aria-label="收起导航" aria-controls="sidebar" aria-expanded="true" title="收起导航">☰</button>
+    <button class="icon-button menu-toggle" type="button" aria-label="收起导航" aria-controls="sidebar" aria-expanded="true" title="收起导航"><svg class="menu-ico" viewBox="0 0 48 48" width="18" height="18" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 12h32M20 24h20M8 36h32"/><path class="menu-arrow" d="M14 18l-6 6 6 6"/></svg></button>
     <div><span class="top-kicker">控制台</span><strong>{% block page_name %}概览{% endblock %}</strong></div>
     <div class="account">
-      {% if user.avatar_filename %}<img class="avatar avatar-image" src="{{ url_for('avatar_upload', filename=user.avatar_filename) }}" alt="{{ user.username }} 的头像">{% else %}<span class="avatar">{{ user.username[0]|upper }}</span>{% endif %}
-      <span><b>{{ user.username }}</b><small>{{ '管理员' if user.role == 'admin' else '普通用户' }}</small></span>
-      <form method="post" action="{{ url_for('logout') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="icon-button" title="退出登录" aria-label="退出登录" type="submit">↪</button></form>
+      <button class="theme-toggle icon-button" type="button" data-theme-toggle title="切换到深色主题" aria-label="切换主题"><svg class="theme-icon theme-icon-moon" viewBox="0 0 48 48" width="18" height="18" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M40 28A16 16 0 1 1 20 8a13 13 0 0 0 20 20z"/></svg><svg class="theme-icon theme-icon-sun" viewBox="0 0 48 48" width="18" height="18" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><circle cx="24" cy="24" r="9"/><path d="M24 4v6M24 38v6M4 24h6M38 24h6M9.9 9.9l4.2 4.2M33.9 33.9l4.2 4.2M38.1 9.9l-4.2 4.2M14.1 33.9l-4.2 4.2"/></svg></button>
+      <div class="account-menu" data-account-menu>
+        <button class="account-trigger" type="button" data-account-toggle aria-haspopup="menu" aria-expanded="false">
+          {% if user.avatar_filename %}<img class="avatar avatar-image" src="{{ url_for('avatar_upload', filename=user.avatar_filename) }}" alt="{{ user.username }} 的头像">{% else %}<span class="avatar">{{ user.username[0]|upper }}</span>{% endif %}
+          <span class="account-meta"><b>{{ user.username }}</b><small>{{ '管理员' if user.role == 'admin' else '普通用户' }}</small></span>
+          <svg class="account-chevron" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+        </button>
+        <div class="account-dropdown" role="menu" hidden>
+          <div class="account-dropdown__head">
+            {% if user.avatar_filename %}<img class="avatar account-dropdown__avatar avatar-image" src="{{ url_for('avatar_upload', filename=user.avatar_filename) }}" alt="{{ user.username }} 的头像">{% else %}<span class="avatar account-dropdown__avatar">{{ user.username[0]|upper }}</span>{% endif %}
+            <div class="account-dropdown__who"><strong title="{{ user.username }}">{{ user.username }}</strong><small class="account-dropdown__id" title="{{ user.identity_id }}">{{ user.identity_id }}</small><span class="account-dropdown__role">{{ '管理员' if user.role == 'admin' else '普通用户' }}</span></div>
+          </div>
+          <div class="account-dropdown__sep"></div>
+          <a class="account-dropdown__item" href="{{ url_for('profile') }}" role="menuitem"><svg viewBox="0 0 48 48" width="16" height="16" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><circle cx="24" cy="15" r="8"/><path d="M7 40c0-5 4-9 9-9h16c5 0 9 4 9 9v2H7z"/></svg><span>个人中心</span></a>
+          <form method="post" action="{{ url_for('logout') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="account-dropdown__item account-dropdown__item--danger" type="submit" role="menuitem"><svg viewBox="0 0 48 48" width="16" height="16" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 8H8v32h12M18 24h24M34 16l8 8-8 8"/></svg><span>退出登录</span></button></form>
+        </div>
+      </div>
     </div>
   </header>
-  {% if user %}<dialog id="version-dialog" class="version-dialog"><div class="dialog-card">
+  <dialog id="version-dialog" class="version-dialog"><div class="dialog-card">
     <div class="panel-heading"><div><h2>版本信息</h2><p>当前面板版本与 GitHub 上的最新发布</p></div><button class="icon-button" type="button" data-dialog-close aria-label="关闭">×</button></div>
     <div class="dialog-body">
       <ul class="version-list">
@@ -58,7 +89,7 @@
       <button class="button secondary" type="button" data-version-check>检查最新版</button>
       <button class="button primary" type="button" data-version-update hidden>立即更新</button>
     </div>
-  </div></dialog>{% endif %}
+  </div></dialog>
   {% endif %}
   <main class="{% block main_class %}shell{% endblock %}">
     {% with messages = get_flashed_messages(with_categories=true) %}{% for category, message in messages %}<div class="notice {{ category }}" role="alert">{{ message }}</div>{% endfor %}{% endwith %}

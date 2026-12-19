@@ -15,7 +15,7 @@
     const units = ["B", "KB", "MB", "GB", "TB"];
     let index = 0;
     while (number >= 1024 && index < units.length - 1) { number /= 1024; index += 1; }
-    return `${number < 10 && index ? number.toFixed(2) : number.toFixed(index ? 1 : 0)} ${units[index]}${suffix}`;
+    return `${index === 0 ? number.toFixed(0) : number.toFixed(2)} ${units[index]}${suffix}`;
   };
 
   const GAUGE_ARC_LENGTH = 75;
@@ -118,7 +118,7 @@
   const sidebar = document.querySelector(".sidebar");
   const sidebarBackdrop = document.querySelector(".sidebar-backdrop");
   const menuToggle = document.querySelector(".menu-toggle");
-  const desktopSidebar = window.matchMedia("(min-width: 761px)");
+  const desktopSidebar = window.matchMedia("(min-width: 1025px)");
   const closeMobileSidebar = () => {
     sidebar?.classList.remove("open");
     document.body.classList.remove("mobile-nav-open");
@@ -155,7 +155,7 @@
     });
   }
 
-  const overview = document.querySelector(".live-overview");
+  const overview = document.querySelector("[data-overview-url]");
   let livePoints = [];
   let connectionPoints = [];
   let overviewBusy = false;
@@ -255,8 +255,44 @@
       if (!response.ok) throw new Error("overview request failed");
       const data = await response.json();
       const totalRates = readLiveRates(data.totals);
-      document.querySelectorAll('[data-metric="rx"]').forEach((node) => { node.textContent = formatBytes(totalRates.rx, "/s"); });
-      document.querySelectorAll('[data-metric="tx"]').forEach((node) => { node.textContent = formatBytes(totalRates.tx, "/s"); });
+      const agentRx = (data.totals && typeof data.totals.agent_rx_bps === "number") ? data.totals.agent_rx_bps : totalRates.rx;
+      const agentTx = (data.totals && typeof data.totals.agent_tx_bps === "number") ? data.totals.agent_tx_bps : totalRates.tx;
+      document.querySelectorAll('[data-metric="rx"]').forEach((node) => { node.textContent = formatBytes(agentRx, "/s"); });
+      document.querySelectorAll('[data-metric="tx"]').forEach((node) => { node.textContent = formatBytes(agentTx, "/s"); });
+      if (data.totals) {
+        document.querySelectorAll('[data-metric="today-bytes"]').forEach((node) => { node.textContent = formatBytes(data.totals.today_bytes || 0); });
+        document.querySelectorAll('[data-metric="total-used"]').forEach((node) => { node.textContent = formatBytes(data.totals.total_used_bytes || 0); });
+        const _tcpV = Number(data.totals.tcp_connections) || 0, _udpV = Number(data.totals.udp_connections) || 0;
+        document.querySelectorAll('[data-metric="conn-tcp-total"]').forEach((node) => { node.textContent = String(_tcpV); });
+        document.querySelectorAll('[data-metric="conn-udp-total"]').forEach((node) => { node.textContent = String(_udpV); });
+        const _tb = document.querySelector('[data-conn-bar="tcp"]');
+        if (_tb) { _tb.value = Math.min(_tcpV, 1000); _tb.className = "bar conn-gradient " + (_tcpV <= 300 ? "conn-green" : _tcpV <= 500 ? "conn-blue" : _tcpV <= 700 ? "conn-yellow" : "conn-red"); }
+        const _ub = document.querySelector('[data-conn-bar="udp"]');
+        if (_ub) { _ub.value = Math.min(_udpV, 500); _ub.className = "bar conn-gradient " + (_udpV <= 100 ? "conn-blue" : _udpV <= 300 ? "conn-yellow" : "conn-red"); }
+        if (data.totals.agent_tcp_connections !== undefined) {
+          const agentConn = (data.totals.agent_tcp_connections || 0) + (data.totals.agent_udp_connections || 0);
+          document.querySelectorAll('[data-metric="connections"]').forEach((node) => { node.textContent = agentConn; });
+        }
+      }
+      if (Array.isArray(data.rules)) {
+        data.rules.forEach((r) => {
+          const tr = document.querySelector('[data-rule-id="' + r.id + '"]');
+          if (!tr) return;
+          const box = tr.querySelector('.rule-latency');
+          if (!box) return;
+          const span = box.querySelector('.connectivity');
+          const b = span ? span.querySelector('b') : null;
+          if (!span || !b) return;
+          if (r.paused) return;
+          if (r.latency_ms !== null && r.latency_ms !== undefined) {
+            span.className = 'connectivity ok';
+            b.textContent = Number(r.latency_ms).toFixed(1) + ' ms';
+          } else {
+            span.className = 'connectivity pending';
+            b.textContent = '无延迟';
+          }
+        });
+      }
       updateBandwidthGauge("rx", totalRates.rx);
       updateBandwidthGauge("tx", totalRates.tx);
       document.querySelectorAll('[data-metric="monthly"]').forEach((node) => { node.textContent = formatBytes(data.totals.monthly_bytes); });
@@ -326,7 +362,7 @@
           list.append(item);
         });
       }
-      livePoints.push({time: Date.now(), rx: totalRates.rx, tx: totalRates.tx});
+      livePoints.push({time: Date.now(), rx: agentRx, tx: agentTx});
       livePoints = livePoints.slice(-120);
       if (document.querySelector('[data-chart-kind="bandwidth"]') && document.querySelector('[data-range] .active')?.dataset.rangeValue === "live") drawChart(livePoints.map((point) => ({period: new Date(point.time).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"}), rx: point.rx, tx: point.tx})), true);
     } catch (error) {
@@ -578,8 +614,10 @@
 
     const render = (data, announce) => {
       currentEl.textContent = "v" + data.current;
-      latestEl.textContent = data.latest_known ? "v" + data.latest : "查询失败";
       const active = ACTIVE.test(String(data.status?.phase || ""));
+      if (!data.latest_known) latestEl.textContent = "查询失败";
+      else if (data.update_available) latestEl.textContent = "v" + data.latest;
+      else latestEl.textContent = "已是最新";
       if (!data.latest_known) {
         if (announce) flashNote("无法连接 GitHub，请检查服务器出网。", true);
         updateBtn.hidden = true;
@@ -775,4 +813,399 @@
       if (!window.confirm(form.dataset.confirm || "确认执行该操作？")) event.preventDefault();
     });
   });
+})();
+
+// --- redesign: copy buttons (entry listen port + node install command) ---
+(() => {
+  const copyText = async (text) => {
+    try { await navigator.clipboard.writeText(text); return true; } catch (e) {}
+    const area = document.createElement("textarea");
+    area.value = text; area.style.position = "fixed"; area.style.opacity = "0";
+    document.body.appendChild(area); area.select();
+    let ok = false;
+    try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
+    area.remove();
+    return ok;
+  };
+  const flash = (el, ok, original) => {
+    el.classList.toggle("copied", ok);
+    if (el.dataset.copiedLabel) el.textContent = el.dataset.copiedLabel;
+    window.setTimeout(() => { el.classList.remove("copied"); if (original !== undefined) el.textContent = original; }, 1300);
+  };
+  document.querySelectorAll("[data-copy]").forEach((el) => {
+    el.addEventListener("click", async (event) => {
+      event.preventDefault(); event.stopPropagation();
+      const ok = await copyText(el.dataset.copy || "");
+      el.classList.toggle("copied", ok);
+      window.setTimeout(() => el.classList.remove("copied"), 1300);
+    });
+  });
+  document.querySelectorAll("[data-copy-target]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const src = document.querySelector("[data-copy-source]");
+      if (!src) return;
+      const ok = await copyText(src.textContent.trim());
+      const original = btn.textContent;
+      flash(btn, ok, original);
+      btn.textContent = ok ? "已复制" : "复制失败";
+    });
+  });
+})();
+
+// --- redesign: open the new-rule dialog when arriving from an "available node" card ---
+(() => {
+  if (new URLSearchParams(location.search).get("node") === null) return;
+  const opener = document.querySelector('[data-dialog-open="rule-dialog"]');
+  if (opener) opener.click();
+})();
+
+// --- theme switch: light <-> dark only (icon changes with the mode) ---
+(() => {
+  const KEY = "mochi-theme";
+  const mq = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+  let mode = localStorage.getItem(KEY);
+  if (mode !== "light" && mode !== "dark") mode = (mq && mq.matches) ? "dark" : "light";
+  const apply = (m) => {
+    document.documentElement.dataset.theme = m;
+    document.querySelectorAll("[data-theme-toggle]").forEach((b) => { b.title = m === "dark" ? "切换到浅色主题" : "切换到深色主题"; b.setAttribute("aria-label", b.title); });
+  };
+  apply(mode);
+  document.addEventListener("click", (event) => {
+    const btn = event.target && event.target.closest ? event.target.closest("[data-theme-toggle]") : null;
+    if (!btn) return;
+    mode = mode === "dark" ? "light" : "dark";
+    localStorage.setItem(KEY, mode);
+    apply(mode);
+  });
+})();
+// --- avatar fallback when the stored image file is missing ---
+(() => {
+  const fallback = (img) => {
+    if (!img || img.dataset.fallbackDone) return;
+    img.dataset.fallbackDone = "1";
+    const user = img.dataset.username || "";
+    const span = document.createElement("span");
+    span.className = "avatar";
+    span.textContent = user ? user.slice(0, 1).toUpperCase() : "?";
+    img.replaceWith(span);
+  };
+  document.querySelectorAll("img.avatar-image").forEach((img) => {
+    img.addEventListener("error", () => fallback(img));
+    if (img.complete && img.naturalWidth === 0) fallback(img);
+  });
+})();
+
+// --- rule dialog: show the admin-assigned port range for the selected node ---
+(() => {
+  const update = (select) => {
+    const opt = select.options[select.selectedIndex];
+    const scope = select.closest("form") || select.closest("dialog") || document;
+    const hint = scope.querySelector("[data-port-range-hint]");
+    if (!hint) return;
+    const r = opt ? (opt.dataset.range || "") : "";
+    hint.textContent = r ? "该节点管理员分配的可用端口范围：" + r : "该节点未分配端口范围（仅管理员可按默认范围填写）";
+  };
+  document.querySelectorAll('select[name="node_id"]').forEach((s) => {
+    s.addEventListener("change", () => update(s));
+    update(s);
+  });
+  document.querySelectorAll("[data-dialog-open]").forEach((b) => b.addEventListener("click", () => {
+    window.setTimeout(() => { const dlg = b.closest("dialog") || document; document.querySelectorAll('select[name="node_id"]').forEach(update); }, 30);
+  }));
+})();
+
+// --- available nodes page: live refresh from /api/nodes_live every second ---
+(() => {
+  const root = document.querySelector("[data-nodes-live-url]");
+  if (!root) return;
+  const fmtB = (v) => { let n = Number(v) || 0, u = ["B", "KB", "MB", "GB", "TB"], i = 0; while (n >= 1024 && i < 4) { n /= 1024; i += 1; } return (i === 0 ? n.toFixed(0) : n.toFixed(2)) + " " + u[i]; };
+  const set = (el, text) => { if (el) el.textContent = text; };
+  let busy = false;
+  async function refresh() {
+    if (busy) return;
+    busy = true;
+    try {
+      const res = await fetch(root.dataset.nodesLiveUrl, { headers: { Accept: "application/json" } });
+      if (!res.ok) return;
+      const data = await res.json();
+      let totalTp = 0, totalConn = 0;
+      Object.keys(data.nodes || {}).forEach((id) => {
+        const n = data.nodes[id];
+        const card = root.querySelector('[data-node-id="' + id + '"]');
+        totalTp += Number(n.throughput) || 0;
+        totalConn += Number(n.conn) || 0;
+        if (card) {
+          const q = (k) => card.querySelector('[data-nf="' + k + '"]');
+          set(q("conn"), String(n.conn));
+          set(q("up"), fmtB(n.up) + "/s");
+          set(q("down"), fmtB(n.down) + "/s");
+          set(q("lat"), n.lat !== null && n.lat !== undefined ? Number(n.lat).toFixed(0) + " ms" : "");
+          const pctCls = (v) => (v <= 50 ? "pc-blue" : (v <= 80 ? "pc-yellow" : "pc-red"));
+          const cpuEl = q("cpu"), memEl = q("mem");
+          if (n.cpu !== null && n.cpu !== undefined) { set(cpuEl, n.cpu + "%"); if (cpuEl) cpuEl.className = "resource-value " + pctCls(Number(n.cpu)); } else { set(cpuEl, "—"); }
+          if (n.mem !== null && n.mem !== undefined) { set(memEl, n.mem + "%"); if (memEl) memEl.className = "resource-value " + pctCls(Number(n.mem)); } else { set(memEl, "—"); }
+          set(q("load"), n.load || "—");
+          const pc = card.querySelector('[data-nprog="cpu"]'); if (pc) { pc.value = Number(n.cpu) || 0; pc.className = "bar resource-progress " + pctCls(Number(n.cpu) || 0); }
+          const pm = card.querySelector('[data-nprog="mem"]'); if (pm) { pm.value = Number(n.mem) || 0; pm.className = "bar resource-progress " + pctCls(Number(n.mem) || 0); }
+          const chip = card.querySelector(".status-chip");
+          if (chip) { chip.classList.toggle("offline", n.online === false); [...chip.childNodes].forEach((x) => { if (x.nodeType === 3) x.remove(); }); chip.appendChild(document.createTextNode(n.online === false ? "离线" : "在线")); }
+        }
+      });
+      const sum = (k) => root.querySelector('[data-nsum="' + k + '"]');
+      set(sum("throughput"), fmtB(totalTp) + "/s");
+      set(sum("conn"), String(totalConn));
+    } catch (e) {} finally { busy = false; }
+  }
+  refresh();
+  window.setInterval(refresh, 1000);
+})();
+
+// --- admin overview: canvas charts with tooltips + live poll ---
+(() => {
+  const root = document.querySelector("[data-admin-live-url]");
+  if (!root) return;
+  const fmtB = (v) => { let n = Number(v) || 0, u = ["B", "KB", "MB", "GB", "TB"], i = 0; while (n >= 1024 && i < 4) { n /= 1024; i += 1; } return (i === 0 ? n.toFixed(0) : n.toFixed(2)) + " " + u[i]; };
+  const parse = (name, def) => { try { return JSON.parse(root.dataset[name] || "null") || def; } catch (e) { return def; } };
+  const trend = parse("adminTrend", []);
+  const share = parse("adminShare", []);
+  const prep = (cv) => { const dpr = window.devicePixelRatio || 1; const w = cv.clientWidth || 480, h = cv.clientHeight || 220; cv.width = w * dpr; cv.height = h * dpr; const ctx = cv.getContext("2d"); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, w, h); return { ctx, w, h }; };
+  const tipFor = (cv) => {
+    let tip = cv.parentElement.querySelector(".chart-tip");
+    if (!tip) { tip = document.createElement("div"); tip.className = "chart-tip"; cv.parentElement.appendChild(tip); }
+    return tip;
+  };
+  const bindTip = (cv) => {
+    if (cv.dataset.tipBound) return; cv.dataset.tipBound = "1";
+    const tip = tipFor(cv);
+    cv.addEventListener("mousemove", (ev) => {
+      const r = cv.getBoundingClientRect(); const x = ev.clientX - r.left, y = ev.clientY - r.top;
+      const hit = (cv._bars || []).find((b) => x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1);
+      if (!hit) { tip.style.display = "none"; cv.style.cursor = "default"; return; }
+      tip.textContent = hit.text; tip.style.display = "block"; cv.style.cursor = "pointer";
+      const tw = tip.offsetWidth, th = tip.offsetHeight;
+      tip.style.left = Math.min(Math.max(4, x + 12), r.width - tw - 4) + "px";
+      tip.style.top = Math.max(4, y - th - 8) + "px";
+    });
+    cv.addEventListener("mouseleave", () => { tip.style.display = "none"; });
+    cv.addEventListener("click", (ev) => {
+      const r = cv.getBoundingClientRect(); const x = ev.clientX - r.left, y = ev.clientY - r.top;
+      const hit = (cv._bars || []).find((b) => x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1);
+      if (!hit) return;
+      tip.textContent = hit.text; tip.style.display = "block";
+      tip.style.left = Math.min(Math.max(4, x + 12), r.width - tip.offsetWidth - 4) + "px";
+      tip.style.top = Math.max(4, y - tip.offsetHeight - 8) + "px";
+    });
+  };
+  const drawTrend = () => {
+    const cv = document.getElementById("admin-trend-chart"); if (!cv || !cv.clientWidth) return;
+    const { ctx, w, h } = prep(cv);
+    cv._bars = [];
+    const empty = cv.parentElement.querySelector(".chart-empty");
+    if (!trend.some((p) => Number(p[1]) > 0)) { if (empty) empty.style.display = "block"; return; } if (empty) empty.style.display = "none";
+    const max = Math.max(...trend.map((p) => Number(p[1]) || 0), 1);
+    const padL = 56, padB = 22, padT = 10, padR = 8;
+    const bw = (w - padL - padR) / Math.max(1, trend.length);
+    ctx.strokeStyle = "#e5e6eb"; ctx.fillStyle = "#86909c"; ctx.font = "11px sans-serif"; ctx.textAlign = "left";
+    for (let i = 0; i <= 3; i++) { const y = padT + (h - padT - padB) * i / 3; ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke(); ctx.fillText(fmtB(max * (3 - i) / 3), 2, y + 4); }
+    trend.forEach((p, i) => {
+      const v = Number(p[1]) || 0; const bh = (h - padT - padB) * v / max;
+      const x0 = padL + i * bw, y0 = h - padB - bh;
+      ctx.fillStyle = "#165dff"; ctx.fillRect(x0 + 2, y0, Math.max(2, bw - 4), bh);
+      cv._bars.push({ x0: x0, x1: x0 + bw, y0: y0 - 4, y1: h - padB, text: String(p[0]) + " · " + fmtB(v) });
+      if (i % 3 === 0) { ctx.fillStyle = "#86909c"; ctx.fillText(String(p[0]), x0, h - 6); }
+    });
+    bindTip(cv);
+  };
+  const drawShare = () => {
+    const cv = document.getElementById("admin-share-chart"); if (!cv || !cv.clientWidth) return;
+    const { ctx, w, h } = prep(cv);
+    cv._bars = [];
+    const empty = cv.parentElement.querySelector(".chart-empty");
+    const rows = share.filter((p) => Number(p[1]) > 0).sort((a, b) => b[1] - a[1]).slice(0, 8);
+    if (!rows.length) { if (empty) empty.style.display = "block"; return; } if (empty) empty.style.display = "none";
+    const max = Math.max(...rows.map((p) => Number(p[1])), 1);
+    const rowH = Math.min(30, (h - 10) / rows.length);
+    const labelW = 84, valueW = 96, barX = labelW + 6, barMax = Math.max(40, w - barX - valueW - 8);
+    ctx.font = "12px sans-serif";
+    rows.forEach((p, i) => {
+      const y = 8 + i * rowH; const barW = barMax * (Number(p[1]) / max);
+      ctx.fillStyle = "#165dff"; ctx.fillRect(barX, y + 4, Math.max(2, barW), rowH - 12);
+      ctx.fillStyle = "#4e5969"; ctx.textAlign = "left"; ctx.fillText(String(p[0]).slice(0, 10), 4, y + rowH / 2 + 3);
+      ctx.fillStyle = "#1d2129"; ctx.textAlign = "right"; ctx.fillText(fmtB(p[1]), w - 6, y + rowH / 2 + 3);
+      ctx.textAlign = "left";
+      cv._bars.push({ x0: 0, x1: w, y0: y, y1: y + rowH, text: String(p[0]) + " · 累计 " + fmtB(p[1]) + " · 占比 " + (Number(p[1]) / max * 100).toFixed(0) + "%" });
+    });
+    bindTip(cv);
+  };
+  drawTrend(); drawShare();
+  document.addEventListener("admin:tab", () => { drawTrend(); drawShare(); });
+  window.addEventListener("resize", () => { drawTrend(); drawShare(); });
+  let busy = false;
+  window.setInterval(async () => {
+    if (busy) return; busy = true;
+    try {
+      const res = await fetch(root.dataset.adminLiveUrl, { headers: { Accept: "application/json" } });
+      if (res.ok) {
+        const data = await res.json();
+        const s = data.summary || {};
+        Object.keys(s).forEach((k) => root.querySelectorAll('[data-asum="' + k + '"]').forEach((el) => { el.textContent = String(s[k]); }));
+        Object.keys(data.users || {}).forEach((uid) => {
+          const tr = root.querySelector('[data-admin-user="' + uid + '"]'); if (!tr) return;
+          const u = data.users[uid];
+          Object.keys(u).forEach((k) => {
+            if (k === "max_rules") return;
+            const el = tr.querySelector('[data-uf="' + k + '"]'); if (!el) return;
+            if (k === "rules") el.textContent = u.max_rules ? (u.rules + " / " + u.max_rules) : String(u.rules);
+            else el.textContent = String(u[k]);
+          });
+        });
+        Object.keys(data.nodes || {}).forEach((nid) => {
+          const tr = root.querySelector('[data-anode="' + nid + '"]'); if (!tr) return;
+          const nd = data.nodes[nid];
+          const on = tr.querySelector('[data-anf="online"]'); if (on) on.textContent = nd.online ? "在线" : "离线";
+          const rc = tr.querySelector('[data-anf="rules"]'); if (rc) rc.textContent = String(nd.rules);
+        });
+      }
+    } catch (e) {} finally { busy = false; }
+  }, 1000);
+})();
+
+// --- global: render every emoji (flags included) with the local twemoji set ---
+(() => {
+  const run = () => { if (!window.twemoji) return; try { window.twemoji.parse(document.body, { base: "/static/vendor/twemoji/assets/", folder: "svg", ext: ".svg" }); } catch (e) {} };
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", run); else run();
+  window.addEventListener("load", run);
+})();
+
+// --- admin nodes: install / uninstall command tabs ---
+(() => {
+  const tabs = [...document.querySelectorAll("[data-cmd-tab]")];
+  if (!tabs.length) return;
+  tabs.forEach((t) => t.addEventListener("click", () => {
+    tabs.forEach((x) => x.classList.toggle("active", x === t));
+    document.querySelectorAll("[data-cmd-panel]").forEach((p) => { p.hidden = p.dataset.cmdPanel !== t.dataset.cmdTab; });
+  }));
+})();
+
+// --- admin nodes: 10-minute install authorization countdown ---
+(() => {
+  const el = document.querySelector("[data-countdown]");
+  if (!el) return;
+  const end = Number(el.dataset.countdown) * 1000;
+  if (!end) return;
+  let timer = null;
+  const tick = () => {
+    const s = Math.floor((end - Date.now()) / 1000);
+    if (s <= 0) {
+      el.textContent = "安装授权已失效";
+      el.className = "access-expiry exp-red";
+      document.querySelectorAll('[data-cmd-panel="install"]').forEach((p) => { p.hidden = true; });
+      const hint = document.querySelector("[data-expired-hint]");
+      if (hint) hint.hidden = false;
+      if (timer) clearInterval(timer);
+      return;
+    }
+    const m = Math.floor(s / 60), ss = String(s % 60).padStart(2, "0");
+    el.textContent = "有效期剩余 " + m + ":" + ss;
+    el.className = "access-expiry " + (s <= 120 ? "exp-red" : (s <= 300 ? "exp-orange" : "exp-green"));
+  };
+  tick();
+  if (el.textContent !== "安装授权已失效") timer = setInterval(tick, 1000);
+})();
+
+// --- admin nodes: delete confirmation gating (checkbox + full node name) ---
+(() => {
+  document.querySelectorAll("[data-confirm-form]").forEach((form) => {
+    const chk = form.querySelector("[data-confirm-check]");
+    const txt = form.querySelector("[data-confirm-name]");
+    const btn = form.querySelector("[data-confirm-submit]");
+    if (!chk || !txt || !btn) return;
+    const expected = txt.dataset.expected || "";
+    const sync = () => { btn.disabled = !(chk.checked && txt.value.trim() === expected.trim()); };
+    chk.addEventListener("change", sync);
+    txt.addEventListener("input", sync);
+    sync();
+  });
+})();
+
+// --- admin nodes page: live refresh of card metrics every second ---
+(() => {
+  const grid = document.querySelector("[data-admin-nodes-url]");
+  if (!grid) return;
+  const fmtB = (v) => { let n = Number(v) || 0, u = ["B", "KB", "MB", "GB", "TB"], i = 0; while (n >= 1024 && i < 4) { n /= 1024; i += 1; } return (i === 0 ? n.toFixed(0) : n.toFixed(2)) + " " + u[i]; };
+  const pctCls = (v) => (v <= 50 ? "pc-blue" : (v <= 80 ? "pc-yellow" : "pc-red"));
+  const connCls = (v) => (v <= 5000 ? "pc-blue" : (v <= 8000 ? "pc-yellow" : "pc-red"));
+  const loadCls = (v) => (v <= 0.5 ? "lc-green" : (v <= 0.8 ? "lc-yellow" : "lc-red"));
+  let busy = false;
+  async function refresh() {
+    if (busy) return; busy = true;
+    try {
+      const res = await fetch(grid.dataset.adminNodesUrl, { headers: { Accept: "application/json" } });
+      if (!res.ok) return;
+      const data = await res.json();
+      Object.keys(data.nodes || {}).forEach((id) => {
+        const card = grid.querySelector('[data-node-id="' + id + '"]'); if (!card) return;
+        const n = data.nodes[id];
+        const set = (k, t) => { const el = card.querySelector('[data-an="' + k + '"]'); if (el) el.textContent = t; };
+        set("conn", String(n.conn));
+        set("up", fmtB(n.up) + "/s"); set("down", fmtB(n.down) + "/s");
+        card.querySelectorAll('[data-an="total"]').forEach((el) => { el.textContent = "累计 " + fmtB(n.total); });
+        const applyPct = (k, v) => { const el = card.querySelector('[data-an="' + k + '"]'); const pr = card.querySelector('[data-anprog="' + k + '"]'); if (v === null || v === undefined) { if (el) el.textContent = "—"; return; } const cls = pctCls(Number(v)); if (el) { el.textContent = v + "%"; el.className = "resource-value " + cls; } if (pr) { pr.value = Number(v) || 0; pr.className = "bar resource-progress " + cls; } };
+        applyPct("cpu", n.cpu); applyPct("mem", n.mem); applyPct("disk", n.disk);
+        const applyConn = (k, v) => { const el = card.querySelector('[data-an="' + k + '"]'); const pr = card.querySelector('[data-anprog="' + k + '"]'); if (v === null || v === undefined) return; const cls = connCls(Number(v)); if (el) { el.textContent = String(v); el.className = "resource-value " + cls; } if (pr) { pr.value = Math.min(Number(v) || 0, 10000); pr.className = "bar resource-progress " + cls; } };
+        applyConn("tcp", n.tcp_conns); applyConn("udp", n.udp_conns);
+        const le = card.querySelector('[data-an="load"]');
+        if (le && n.load !== null && n.load !== undefined) { const lv = Number(n.load); le.textContent = String(n.load); le.className = "resource-value nc-load " + loadCls(isNaN(lv) ? 0 : lv); }
+        const chip = card.querySelector(".status-chip");
+        if (chip) {
+          chip.classList.toggle("offline", n.online === false);
+          [...chip.childNodes].forEach((node) => { if (node.nodeType === 3) node.remove(); });
+          chip.appendChild(document.createTextNode(n.online === false ? "离线" : "在线"));
+        }
+      });
+    } catch (e) {} finally { busy = false; }
+  }
+  refresh();
+  window.setInterval(refresh, 1000);
+})();
+
+// --- admin users page: live 本期流量 every second ---
+(() => {
+  const table = document.querySelector("[data-users-live-url]");
+  if (!table) return;
+  const fmtB = (v) => { let n = Number(v) || 0, u = ["B", "KB", "MB", "GB", "TB"], i = 0; while (n >= 1024 && i < 4) { n /= 1024; i += 1; } return (i === 0 ? n.toFixed(0) : n.toFixed(2)) + " " + u[i]; };
+  let busy = false;
+  async function refresh() {
+    if (busy) return; busy = true;
+    try {
+      const res = await fetch(table.dataset.usersLiveUrl, { headers: { Accept: "application/json" } });
+      if (!res.ok) return;
+      const data = await res.json();
+      Object.keys(data.users || {}).forEach((uid) => {
+        const el = table.querySelector('[data-user-usage="' + uid + '"]'); if (!el) return;
+        const bytes = data.users[uid].usage_bytes;
+        el.textContent = bytes !== undefined && bytes !== null ? fmtB(bytes) : String(data.users[uid].usage || "");
+      });
+    } catch (e) {} finally { busy = false; }
+  }
+  refresh();
+  window.setInterval(refresh, 1000);
+})();
+
+// --- topbar account dropdown ---
+(() => {
+  const menu = document.querySelector("[data-account-menu]");
+  if (!menu) return;
+  const btn = menu.querySelector("[data-account-toggle]");
+  const dd = menu.querySelector(".account-dropdown");
+  if (!btn || !dd) return;
+  const close = () => { dd.hidden = true; btn.setAttribute("aria-expanded", "false"); };
+  btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    const open = dd.hidden;
+    dd.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
+  });
+  document.addEventListener("click", (e) => { if (!menu.contains(e.target)) close(); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); });
 })();
