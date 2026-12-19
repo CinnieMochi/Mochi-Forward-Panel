@@ -73,7 +73,7 @@ _connection_cache: tuple[float, dict[str, object]] = (
 )
 _probe_cache: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
 
-PANEL_VERSION = "2.0.6"
+PANEL_VERSION = "2.0.7"
 UPDATE_REPO = os.environ.get("PANEL_UPDATE_REPO", "CinnieMochi/Mochi-Forward-Panel")
 UPDATE_ARCHIVE_NAME = "mochi-forward-panel.tar.gz"
 LATEST_RELEASE_TTL = 900.0
@@ -1011,9 +1011,10 @@ def package_breakdown(
     starts draining once everything before it is gone.
     """
     cycle = monthly_cycle_start(user, at).strftime(UTC_TIME_FORMAT)
+    _check_at = (at or datetime.now(timezone.utc)).strftime(UTC_TIME_FORMAT)
     rows = connection.execute(
-        "SELECT * FROM traffic_packages WHERE owner_id = ? AND cycle_start = ? ORDER BY id",
-        (user["id"], cycle),
+        "SELECT * FROM traffic_packages WHERE owner_id = ? AND cycle_start = ? AND (expires_at IS NULL OR expires_at = '' OR expires_at > ?) ORDER BY id",
+        (user["id"], cycle, _check_at),
     ).fetchall()
     base = int(user["monthly_quota_bytes"])
     remaining = 0 if not base else max(0, int(usage) - base)
@@ -1071,7 +1072,7 @@ def desired_rule_pause_reason(
     at: datetime | None = None,
     bonus_bytes: int = 0,
 ) -> str:
-    if int(rule["manual_disabled"] or 0):
+    if int(rule["manual_disabled"] or 0) or str((rule["paused_reason"] if "paused_reason" in rule.keys() else "") or "") == "manual":
         return "manual"
     account_reason = desired_pause_reason(user, usage, at, bonus_bytes)
     if account_reason:
@@ -1354,13 +1355,43 @@ def reconcile_rule_state(app: Flask, at: datetime | None = None, force_apply: bo
     connection.execute("PRAGMA foreign_keys = ON")
     try:
         with ApplyLock(Path(app.config["DATA_DIR"])):
-            rows = connection.execute(
-                "SELECT * FROM forward_rules WHERE node_id = 0 ORDER BY listen_port"
+            all_rows = connection.execute(
+                "SELECT * FROM forward_rules ORDER BY listen_port"
             ).fetchall()
+            rows = [r for r in all_rows if int(r["node_id"] or 0) == 0]
+            remote_rows = [r for r in all_rows if int(r["node_id"] or 0) != 0]
             manager = NftManager(app.config["FORWARD_CONFIG"], app.config["MAIN_CONFIG"], app.config["SYSCTL_CONFIG"])
             previously_enabled = [row_to_rule(row) for row in rows if not row["paused_reason"]]
             retried_firewall = process_firewall_retries(connection, manager, previously_enabled)
             prune_traffic_buckets(connection)
+            try:
+                prune_expired_packages(connection)
+            except Exception:
+                pass
+            # Reconcile node rules (node_id != 0): only update paused_reason in DB;
+            # the WebSocket bridge pushes the new rendered rules to each node within ~0.5s.
+            _rt = at or datetime.now(timezone.utc)
+            _owners = {int(o["id"]): o for o in connection.execute("SELECT * FROM users").fetchall()}
+            _usage_cache: dict[int, int] = {}
+            _bonus_cache: dict[int, int] = {}
+            for _row in remote_rows:
+                _oid = int(_row["owner_id"])
+                _owner = _owners.get(_oid)
+                if _owner is None:
+                    continue
+                if _oid not in _usage_cache:
+                    _usage_cache[_oid] = monthly_usage(connection, _owner, _rt)
+                    _bonus_cache[_oid] = package_bytes(connection, _owner, _rt)
+                _reason = desired_rule_pause_reason(_row, _owner, _usage_cache[_oid], _rt, _bonus_cache[_oid])
+                if (_row["paused_reason"] or "") != _reason:
+                    connection.execute("UPDATE forward_rules SET paused_reason=? WHERE id=?", (_reason, _row["id"]))
+                    _action = "rule_paused" if _reason else "rule_resumed"
+                    _details = "%s → %s:%s; reason=%s; node=%s" % (_row["listen_port"], _row["destination_ip"], _row["destination_port"], _reason or "policy cleared", int(_row["node_id"]))
+                    connection.execute(
+                        "INSERT INTO audit_events (actor_id, action, target, details, remote_addr, created_at) VALUES (NULL, ?, ?, ?, 'policy-scheduler', ?)",
+                        (_action, _owner["identity_id"], _details, now()),
+                    )
+            connection.commit()
             if not rows:
                 connection.commit()
                 return retried_firewall
@@ -3131,9 +3162,9 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
                 connection.execute(
                     """UPDATE forward_rules SET listen_port=?, destination_ip=?, destination_port=?, owner_id=?, node_id=?,
                        inbound_limit_mbps=?, outbound_limit_mbps=?, uses_owner_defaults=?,
-                       paused_reason=?, note=?, protocol=? WHERE id=?""",
+                       paused_reason=?, manual_disabled=?, note=?, protocol=? WHERE id=?""",
                     (listen_port, updated.destination_ip, updated.destination_port, owner_id, node_id,
-                     inbound_limit, outbound_limit, uses_owner_defaults, pause_reason, note, protocol, rule_id),
+                     inbound_limit, outbound_limit, uses_owner_defaults, pause_reason, 1 if pause_reason == "manual" else 0, note, protocol, rule_id),
                 )
                 if int(owner_id) != int(current["owner_id"]):
                     # Lifetime totals belong to (listen_port, owner_id): a port that
