@@ -11,7 +11,7 @@
         <div class="banner__tags"><span class="role-badge">{{ '管理员' if user.role == 'admin' else '普通用户' }}</span><span class="banner__sub">欢迎回来，这里是你的账户与流量概览</span></div>
       </div>
     </div>
-    <div class="banner__balance"><span class="banner__balance-label">使用到期时间</span><strong class="banner__balance-val">{{ ov.cycle_end_label }}</strong></div>
+    <div class="banner__balance"><span class="banner__balance-label">使用到期时间</span><strong class="banner__balance-val">{{ ov.user_expires_label }}</strong></div>
   </section>
 
   <div class="stat-row">

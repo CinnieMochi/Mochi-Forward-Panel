@@ -73,7 +73,7 @@ _connection_cache: tuple[float, dict[str, object]] = (
 )
 _probe_cache: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
 
-PANEL_VERSION = "2.0.5"
+PANEL_VERSION = "2.0.6"
 UPDATE_REPO = os.environ.get("PANEL_UPDATE_REPO", "CinnieMochi/Mochi-Forward-Panel")
 UPDATE_ARCHIVE_NAME = "mochi-forward-panel.tar.gz"
 LATEST_RELEASE_TTL = 900.0
@@ -2255,6 +2255,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
             "package_count": len(packages),
             "cycle_start_label": start.astimezone(PANEL_TIMEZONE).strftime("%Y/%m/%d %H:%M"),
             "cycle_end_label": end.astimezone(PANEL_TIMEZONE).strftime("%Y/%m/%d %H:%M"),
+            "user_expires_label": format_expiry(user["expires_at"]),
             "days_left": days_left,
             "rule_count": rule_count,
             "rule_left": max(0, max_rules - rule_count) if max_rules else 0,
