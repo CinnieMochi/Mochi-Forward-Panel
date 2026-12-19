@@ -73,7 +73,7 @@ _connection_cache: tuple[float, dict[str, object]] = (
 )
 _probe_cache: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
 
-PANEL_VERSION = "2.0.9"
+PANEL_VERSION = "2.0.10"
 UPDATE_REPO = os.environ.get("PANEL_UPDATE_REPO", "CinnieMochi/Mochi-Forward-Panel")
 UPDATE_ARCHIVE_NAME = "mochi-forward-panel.tar.gz"
 LATEST_RELEASE_TTL = 900.0
@@ -2782,7 +2782,13 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
             if (request.form.get("confirm_name") or "").strip() != str(row["name"]).strip():
                 flash("确认失败：请输入节点的完整名称后再删除。", "error")
                 return redirect(url_for("admin_nodes"))
-            # 在线节点同样允许删除（已通过勾选 + 输入完整节点名双重确认）；节点机上残留的 nft 规则需在目标机卸载 Agent 清理。
+            try:
+                _ts = parse_utc(str(row["last_seen"] or "")) if row["last_seen"] else None
+                if _ts is not None and (datetime.now(timezone.utc) - _ts).total_seconds() < 90:
+                    flash("该节点 Agent 仍在线：请先在目标机器执行卸载命令，并用「测试连通性」确认失败后再删除。", "error")
+                    return redirect(url_for("admin_nodes"))
+            except Exception:
+                pass
             ports = [int(x["listen_port"]) for x in connection.execute("SELECT listen_port FROM forward_rules WHERE node_id = ?", (node_id,)).fetchall()]
             for port in ports:
                 connection.execute("DELETE FROM rule_totals WHERE listen_port = ?", (port,))

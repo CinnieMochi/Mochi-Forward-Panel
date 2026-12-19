@@ -1167,9 +1167,12 @@
       if (_ap && _ap.dataset.accessNode) {
         const _nd = (data.nodes || {})[_ap.dataset.accessNode];
         if (_nd && _nd.online) {
-          _ap.hidden = true;
-          const _cn = document.querySelector("[data-access-connected]");
+          _ap.querySelectorAll(".cmd-tabs, [data-cmd-panel], [data-countdown]").forEach((el) => { el.hidden = true; });
+          const _cn = _ap.querySelector("[data-access-connected]");
           if (_cn) { const _nm = _cn.querySelector("[data-access-connected-name]"); if (_nm) _nm.textContent = _ap.dataset.accessNodeName || ""; _cn.hidden = false; }
+          const _pill = _ap.querySelector(".access-status__pill");
+          if (_pill) { _pill.className = "access-status__pill access-status__pill--ok"; _pill.innerHTML = "<i></i>节点已上线"; }
+          const _st = _ap.querySelector(".access-status p"); if (_st) _st.textContent = "一键接入命令已自动关闭。";
         }
       }
     } catch (e) {} finally { busy = false; }
