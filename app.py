@@ -73,7 +73,7 @@ _connection_cache: tuple[float, dict[str, object]] = (
 )
 _probe_cache: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
 
-PANEL_VERSION = "2.0.20"
+PANEL_VERSION = "2.0.21"
 UPDATE_REPO = os.environ.get("PANEL_UPDATE_REPO", "CinnieMochi/Mochi-Forward-Panel")
 UPDATE_ARCHIVE_NAME = "mochi-forward-panel.tar.gz"
 LATEST_RELEASE_TTL = 900.0
@@ -509,6 +509,24 @@ def init_schema(app: Flask) -> None:
         connection.execute("CREATE TABLE IF NOT EXISTS node_assignments (id INTEGER PRIMARY KEY AUTOINCREMENT, node_id INTEGER NOT NULL, user_id INTEGER NOT NULL, port_start INTEGER NOT NULL, port_end INTEGER NOT NULL, created_at TEXT NOT NULL, UNIQUE(node_id, user_id))")
         connection.execute("CREATE TABLE IF NOT EXISTS node_rule_stats (node_id INTEGER NOT NULL, listen_port INTEGER NOT NULL, raw_out INTEGER NOT NULL DEFAULT 0, raw_in INTEGER NOT NULL DEFAULT 0, latency_ms REAL, conn_tcp INTEGER NOT NULL DEFAULT 0, conn_udp INTEGER NOT NULL DEFAULT 0, out_bps REAL NOT NULL DEFAULT 0, in_bps REAL NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT '', PRIMARY KEY(node_id, listen_port))")
         connection.execute("CREATE TABLE IF NOT EXISTS node_rule_daily (node_id INTEGER NOT NULL, listen_port INTEGER NOT NULL, day TEXT NOT NULL, bytes INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(node_id, listen_port, day))")
+        connection.execute("CREATE TABLE IF NOT EXISTS node_traffic_totals (node_id INTEGER PRIMARY KEY, inbound_bytes INTEGER NOT NULL DEFAULT 0, outbound_bytes INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT '')")
+        try:
+            if connection.execute("SELECT COUNT(*) FROM node_traffic_totals").fetchone()[0] == 0:
+                for _nr in connection.execute("SELECT id FROM nodes ORDER BY id").fetchall():
+                    _nid = int(_nr[0])
+                    _daily = int(connection.execute("SELECT COALESCE(SUM(bytes),0) FROM node_rule_daily WHERE node_id = ?", (_nid,)).fetchone()[0] or 0)
+                    _rt = connection.execute(
+                        "SELECT COALESCE(SUM(t.inbound_bytes),0), COALESCE(SUM(t.outbound_bytes),0) "
+                        "FROM forward_rules r JOIN rule_totals t ON t.listen_port = r.listen_port AND t.owner_id = r.owner_id "
+                        "WHERE r.node_id = ?", (_nid,)).fetchone()
+                    _ri, _ro = int(_rt[0] or 0), int(_rt[1] or 0)
+                    if _ri + _ro > 0 and _daily > 0:
+                        _in = int(round(_daily * _ri / float(_ri + _ro))); _out = _daily - _in
+                    else:
+                        _in = _daily // 2; _out = _daily - _in
+                    connection.execute("INSERT OR IGNORE INTO node_traffic_totals(node_id, inbound_bytes, outbound_bytes, updated_at) VALUES (?,?,?,?)", (_nid, _in, _out, now()))
+        except Exception:
+            pass
         counter_columns = {row[1] for row in connection.execute("PRAGMA table_info(rule_counter_state)")}
         for name, sql in {
             "inbound_bps": "ALTER TABLE rule_counter_state ADD COLUMN inbound_bps REAL NOT NULL DEFAULT 0",
@@ -2407,7 +2425,8 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         for row in connection.execute("SELECT * FROM nodes ORDER BY id").fetchall():
             nid = int(row["id"])
             st = connection.execute("SELECT COALESCE(SUM(conn_tcp),0) + COALESCE(SUM(conn_udp),0) AS c, COALESCE(SUM(out_bps),0) AS up, COALESCE(SUM(in_bps),0) AS down FROM node_rule_stats WHERE node_id = ?", (nid,)).fetchone()
-            dr = connection.execute("SELECT COALESCE(SUM(bytes),0) FROM node_rule_daily WHERE node_id = ?", (nid,)).fetchone()
+            tt = connection.execute("SELECT COALESCE(inbound_bytes,0), COALESCE(outbound_bytes,0) FROM node_traffic_totals WHERE node_id = ?", (nid,)).fetchone()
+            down_total = int(tt[0]) if tt else 0; up_total = int(tt[1]) if tt else 0
             try:
                 metrics = json.loads(row["metrics"] or "{}")
             except Exception:
@@ -2418,7 +2437,8 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
                     online = (now_dt - parse_utc(str(row["last_seen"]))).total_seconds() < 90
             except Exception:
                 pass
-            out[str(nid)] = {"conn": int(st["c"] or 0), "up": float(st["up"] or 0), "down": float(st["down"] or 0), "total": int(dr[0] or 0),
+            out[str(nid)] = {"conn": int(st["c"] or 0), "up": float(st["up"] or 0), "down": float(st["down"] or 0),
+                             "total": up_total + down_total, "up_total": up_total, "down_total": down_total,
                              "cpu": metrics.get("cpu_pct"), "mem": metrics.get("mem_pct"), "disk": metrics.get("disk_pct"),
                              "tcp_conns": metrics.get("tcp_conns"), "udp_conns": metrics.get("udp_conns"), "load": metrics.get("load"), "online": online}
         return jsonify({"nodes": out, "ts": now()})
@@ -2484,23 +2504,20 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
     def nodes_page() -> str:
         connection = get_db()
         nodes = [_node_view(row) for row in connection.execute("SELECT * FROM nodes ORDER BY id").fetchall()]
-        _nuser = current_user()
-        if _nuser is not None:
-            _allowed = {int(r["node_id"]) for r in connection.execute("SELECT node_id FROM node_assignments WHERE user_id = ?", (_nuser["id"],)).fetchall()}
-            nodes = [n for n in nodes if int(n["id"]) in _allowed]
         for _n in nodes:
             try:
-                _uid = int(_nuser["id"]) if _nuser is not None else 0
-                _st = connection.execute("SELECT COALESCE(SUM(s.conn_tcp),0) AS t, COALESCE(SUM(s.conn_udp),0) AS u FROM node_rule_stats s JOIN forward_rules r ON r.node_id=s.node_id AND r.listen_port=s.listen_port WHERE s.node_id = ? AND r.owner_id = ?", (int(_n["id"]), _uid)).fetchone()
+                _nid = int(_n["id"])
+                _st = connection.execute("SELECT COALESCE(SUM(conn_tcp),0) AS t, COALESCE(SUM(conn_udp),0) AS u FROM node_rule_stats WHERE node_id = ?", (_nid,)).fetchone()
                 _n["conn_tcp"], _n["conn_udp"] = int(_st["t"]), int(_st["u"])
-                _dr = connection.execute("SELECT COALESCE(SUM(d.bytes),0) AS s FROM node_rule_daily d JOIN forward_rules r ON r.node_id=d.node_id AND r.listen_port=d.listen_port WHERE d.node_id = ? AND r.owner_id = ?", (int(_n["id"]), _uid)).fetchone()
-                _n["total_bytes"] = int(_dr["s"] or 0)
-                _rt = connection.execute("SELECT COALESCE(SUM(s.out_bps),0) AS up, COALESCE(SUM(s.in_bps),0) AS down, MIN(s.latency_ms) AS lat FROM node_rule_stats s JOIN forward_rules r ON r.node_id=s.node_id AND r.listen_port=s.listen_port WHERE s.node_id = ? AND r.owner_id = ?", (int(_n["id"]), _uid)).fetchone()
+                _tt = connection.execute("SELECT COALESCE(SUM(inbound_bytes),0) AS i, COALESCE(SUM(outbound_bytes),0) AS o FROM node_traffic_totals WHERE node_id = ?", (_nid,)).fetchone()
+                _n["down_total"], _n["up_total"] = int(_tt["i"]), int(_tt["o"])
+                _n["total_bytes"] = _n["down_total"] + _n["up_total"]
+                _rt = connection.execute("SELECT COALESCE(SUM(out_bps),0) AS up, COALESCE(SUM(in_bps),0) AS down, MIN(latency_ms) AS lat FROM node_rule_stats WHERE node_id = ?", (_nid,)).fetchone()
                 _n["rate_up"], _n["rate_down"], _n["min_latency"] = float(_rt["up"] or 0), float(_rt["down"] or 0), _rt["lat"]
                 _mm = _n.get("metrics") or {}
                 _n["throughput"] = float(_mm.get("net_tx_bps") or 0) + float(_mm.get("net_rx_bps") or 0)
             except Exception:
-                _n["conn_tcp"] = _n["conn_udp"] = _n["total_bytes"] = 0
+                _n["conn_tcp"] = _n["conn_udp"] = _n["total_bytes"] = _n["down_total"] = _n["up_total"] = 0
                 _n["rate_up"] = _n["rate_down"] = _n["throughput"] = 0.0
                 _n["min_latency"] = None
         manager = NftManager(app.config["FORWARD_CONFIG"], app.config["MAIN_CONFIG"], app.config["SYSCTL_CONFIG"])
@@ -2535,7 +2552,11 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
             "name": "本机节点", "hostname": socket.gethostname(), "address": local_ip,
             "nft_loaded": nft_loaded, "kernel": local_kernel, "mem_pct": local_mem_pct,
         }
-        return render_template("nodes.html", **page_context(nodes=nodes, local_node=local_node, port_ranges=_port_ranges_for_user(connection, _nuser)))
+        port_ranges = {}
+        for _prow in connection.execute("SELECT id, port_min, port_max FROM nodes ORDER BY id").fetchall():
+            _pmn, _pmx = int(_prow["port_min"] or 0), int(_prow["port_max"] or 0)
+            port_ranges[int(_prow["id"])] = ("%d–%d" % (_pmn, _pmx)) if (_pmn and _pmx) else "不限"
+        return render_template("nodes.html", **page_context(nodes=nodes, local_node=local_node, port_ranges=port_ranges))
 
     @app.get("/packages")
     @login_required
@@ -2598,14 +2619,15 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
                 view["conn"] = int(_st["t"] or 0) + int(_st["u"] or 0)
                 view["rate_up"] = float(_st["up"] or 0)
                 view["rate_down"] = float(_st["down"] or 0)
-                _dr = connection.execute("SELECT COALESCE(SUM(bytes),0) AS s FROM node_rule_daily WHERE node_id = ?", (int(row["id"]),)).fetchone()
-                view["total_bytes"] = int(_dr["s"] or 0)
+                _tt = connection.execute("SELECT COALESCE(SUM(inbound_bytes),0) AS i, COALESCE(SUM(outbound_bytes),0) AS o FROM node_traffic_totals WHERE node_id = ?", (int(row["id"]),)).fetchone()
+                view["down_total"], view["up_total"] = int(_tt["i"]), int(_tt["o"])
+                view["total_bytes"] = view["down_total"] + view["up_total"]
                 _ac = connection.execute("SELECT COUNT(*) FROM node_assignments WHERE node_id = ?", (int(row["id"]),)).fetchone()[0]
                 _pmn = int(row["port_min"] or 0)
                 _pmx = int(row["port_max"] or 0)
                 view["port_summary"] = (("%d–%d" % (_pmn, _pmx)) if (_pmn and _pmx) else "不限")
             except Exception:
-                view["conn"] = 0; view["rate_up"] = view["rate_down"] = 0.0; view["total_bytes"] = 0; view["port_summary"] = "未分配"
+                view["conn"] = 0; view["rate_up"] = view["rate_down"] = 0.0; view["total_bytes"] = 0; view["down_total"] = view["up_total"] = 0; view["port_summary"] = "未分配"
             nodes.append(view)
         assignments = connection.execute("SELECT a.*, u.username FROM node_assignments a JOIN users u ON u.id = a.user_id ORDER BY a.node_id, u.username").fetchall()
         users = connection.execute("SELECT id, username FROM users ORDER BY username").fetchall()
@@ -2812,6 +2834,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
                 connection.execute("DELETE FROM rule_totals WHERE listen_port = ?", (port,))
             connection.execute("DELETE FROM node_rule_stats WHERE node_id = ?", (node_id,))
             connection.execute("DELETE FROM node_rule_daily WHERE node_id = ?", (node_id,))
+            connection.execute("DELETE FROM node_traffic_totals WHERE node_id = ?", (node_id,))
             connection.execute("DELETE FROM node_assignments WHERE node_id = ?", (node_id,))
             connection.execute("DELETE FROM forward_rules WHERE node_id = ?", (node_id,))
             connection.execute("DELETE FROM nodes WHERE id = ?", (node_id,))
@@ -2961,6 +2984,11 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
             if d_out or d_in:
                 owner_id = int(rule["owner_id"])
                 bill_in = int(round(d_in * multiplier)); bill_out = int(round(d_out * multiplier))
+                connection.execute(
+                    "INSERT INTO node_traffic_totals(node_id, inbound_bytes, outbound_bytes, updated_at) VALUES (?,?,?,?) "
+                    "ON CONFLICT(node_id) DO UPDATE SET inbound_bytes = inbound_bytes + excluded.inbound_bytes, outbound_bytes = outbound_bytes + excluded.outbound_bytes, updated_at = excluded.updated_at",
+                    (node_id, bill_in, bill_out, ts),
+                )
                 exists = connection.execute("SELECT 1 FROM rule_totals WHERE listen_port=? AND owner_id=?", (port, owner_id)).fetchone()
                 if exists:
                     connection.execute("UPDATE rule_totals SET inbound_bytes=inbound_bytes+?, outbound_bytes=outbound_bytes+?, updated_at=? WHERE listen_port=? AND owner_id=?", (bill_in, bill_out, ts, port, owner_id))
@@ -3805,17 +3833,14 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
     @app.get("/api/nodes_live")
     @login_required
     def nodes_live_api() -> Any:
-        user = current_user()
         connection = get_db()
-        allowed = None
-        allowed = {int(r["node_id"]) for r in connection.execute("SELECT node_id FROM node_assignments WHERE user_id = ?", (user["id"],)).fetchall()}
         out = {}
         now_dt = datetime.now(timezone.utc)
         for row in connection.execute("SELECT id, multiplier, last_seen, metrics FROM nodes ORDER BY id").fetchall():
             nid = int(row["id"])
-            if nid not in allowed:
-                continue
-            st = connection.execute("SELECT COALESCE(SUM(s.conn_tcp + s.conn_udp),0) AS c, COALESCE(SUM(s.out_bps),0) AS up, COALESCE(SUM(s.in_bps),0) AS down, MIN(s.latency_ms) AS lat FROM node_rule_stats s JOIN forward_rules r ON r.node_id = s.node_id AND r.listen_port = s.listen_port WHERE s.node_id = ? AND r.owner_id = ?", (nid, int(user["id"]))).fetchone()
+            st = connection.execute("SELECT COALESCE(SUM(conn_tcp + conn_udp),0) AS c, COALESCE(SUM(out_bps),0) AS up, COALESCE(SUM(in_bps),0) AS down, MIN(latency_ms) AS lat FROM node_rule_stats WHERE node_id = ?", (nid,)).fetchone()
+            tt = connection.execute("SELECT COALESCE(inbound_bytes,0), COALESCE(outbound_bytes,0) FROM node_traffic_totals WHERE node_id = ?", (nid,)).fetchone()
+            down_total = int(tt[0]) if tt else 0; up_total = int(tt[1]) if tt else 0
             try:
                 metrics = json.loads(row["metrics"] or "{}")
             except Exception:
@@ -3827,6 +3852,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
             except Exception:
                 pass
             out[str(nid)] = {"conn": int(st["c"] or 0), "up": float(st["up"] or 0), "down": float(st["down"] or 0), "lat": st["lat"],
+                             "up_total": up_total, "down_total": down_total, "total": up_total + down_total,
                              "cpu": metrics.get("cpu_pct"), "mem": metrics.get("mem_pct"), "disk": metrics.get("disk_pct"), "load": metrics.get("load"),
                              "online": online, "mult": float(row["multiplier"] or 1),
                              "throughput": float(metrics.get("net_tx_bps") or 0) + float(metrics.get("net_rx_bps") or 0)}

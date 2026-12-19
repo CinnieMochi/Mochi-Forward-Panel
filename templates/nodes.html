@@ -39,8 +39,8 @@
       </div>
       <a class="button primary node-card__action" href="{{ url_for('rules_page') }}?node={{ n.id }}">＋ 按此节点建规则</a>
       <div class="traffic-overview">
-        <div class="traffic-overview__row traffic-overview__row--up"><span class="traffic-overview__side">↑ 上行</span><strong data-nf="up">{{ n.rate_up|default(0)|bytes_label }}/s</strong><span class="traffic-overview__total">累计 {{ (n.total_bytes or 0)|bytes_label }}</span></div>
-        <div class="traffic-overview__row traffic-overview__row--down"><span class="traffic-overview__side">↓ 下行</span><strong data-nf="down">{{ n.rate_down|default(0)|bytes_label }}/s</strong><span class="traffic-overview__total">累计 {{ (n.total_bytes or 0)|bytes_label }}</span></div>
+        <div class="traffic-overview__row traffic-overview__row--up"><span class="traffic-overview__side">↑ 上行</span><strong data-nf="up">{{ n.rate_up|default(0)|bytes_label }}/s</strong><span class="traffic-overview__total" data-nf="up_total">累计 {{ (n.up_total or 0)|bytes_label }}</span></div>
+        <div class="traffic-overview__row traffic-overview__row--down"><span class="traffic-overview__side">↓ 下行</span><strong data-nf="down">{{ n.rate_down|default(0)|bytes_label }}/s</strong><span class="traffic-overview__total" data-nf="down_total">累计 {{ (n.down_total or 0)|bytes_label }}</span></div>
       </div>
       <div class="resource-section">
         {% set cpu_v = m.cpu_pct|default(0)|float %}{% set cpu_c = 'pc-blue' if cpu_v <= 50 else ('pc-yellow' if cpu_v <= 80 else 'pc-red') %}<div class="resource-item"><div class="resource-header"><span>CPU</span><span class="resource-value {{ cpu_c }}" data-nf="cpu">{% if m.cpu_pct is defined %}{{ m.cpu_pct }}%{% else %}—{% endif %}</span></div><progress class="bar resource-progress {{ cpu_c }}" data-nprog="cpu" max="100" value="{{ m.cpu_pct|default(0) }}"></progress></div>

@@ -940,6 +940,8 @@
           set(q("conn"), String(n.conn));
           set(q("up"), fmtB(n.up) + "/s");
           set(q("down"), fmtB(n.down) + "/s");
+          set(q("up_total"), "累计 " + fmtB(n.up_total));
+          set(q("down_total"), "累计 " + fmtB(n.down_total));
           set(q("lat"), n.lat !== null && n.lat !== undefined ? Number(n.lat).toFixed(0) + " ms" : "");
           const pctCls = (v) => (v <= 50 ? "pc-blue" : (v <= 80 ? "pc-yellow" : "pc-red"));
           const cpuEl = q("cpu"), memEl = q("mem");
@@ -1152,7 +1154,8 @@
         const set = (k, t) => { const el = card.querySelector('[data-an="' + k + '"]'); if (el) el.textContent = t; };
         set("conn", String(n.conn));
         set("up", fmtB(n.up) + "/s"); set("down", fmtB(n.down) + "/s");
-        card.querySelectorAll('[data-an="total"]').forEach((el) => { el.textContent = "累计 " + fmtB(n.total); });
+        set("up_total", "累计 " + fmtB(n.up_total));
+        set("down_total", "累计 " + fmtB(n.down_total));
         const applyPct = (k, v) => { const el = card.querySelector('[data-an="' + k + '"]'); const pr = card.querySelector('[data-anprog="' + k + '"]'); if (v === null || v === undefined) { if (el) el.textContent = "—"; return; } const cls = pctCls(Number(v)); if (el) { el.textContent = v + "%"; el.className = "resource-value " + cls; } if (pr) { pr.value = Number(v) || 0; pr.className = "bar resource-progress " + cls; } };
         applyPct("cpu", n.cpu); applyPct("mem", n.mem); applyPct("disk", n.disk);
         const applyConn = (k, v) => { const el = card.querySelector('[data-an="' + k + '"]'); const pr = card.querySelector('[data-anprog="' + k + '"]'); if (v === null || v === undefined) return; const cls = connCls(Number(v)); if (el) { el.textContent = String(v); el.className = "resource-value " + cls; } if (pr) { pr.value = Math.min(Number(v) || 0, 10000); pr.className = "bar resource-progress " + cls; } };

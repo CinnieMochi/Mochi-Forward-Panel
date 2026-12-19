@@ -60,8 +60,8 @@
       <div class="decision-item"><span>活跃连接</span><strong data-an="conn">{{ n.conn|default(0) }}</strong></div>
     </div>
     <div class="traffic-overview">
-      <div class="traffic-overview__row traffic-overview__row--up"><span class="traffic-overview__side">↑ 上行</span><strong data-an="up">{{ (n.rate_up|default(0))|bytes_label }}/s</strong><span class="traffic-overview__total" data-an="total">累计 {{ (n.total_bytes or 0)|bytes_label }}</span></div>
-      <div class="traffic-overview__row traffic-overview__row--down"><span class="traffic-overview__side">↓ 下行</span><strong data-an="down">{{ (n.rate_down|default(0))|bytes_label }}/s</strong><span class="traffic-overview__total" data-an="total">累计 {{ (n.total_bytes or 0)|bytes_label }}</span></div>
+      <div class="traffic-overview__row traffic-overview__row--up"><span class="traffic-overview__side">↑ 上行</span><strong data-an="up">{{ (n.rate_up|default(0))|bytes_label }}/s</strong><span class="traffic-overview__total" data-an="up_total">累计 {{ (n.up_total or 0)|bytes_label }}</span></div>
+      <div class="traffic-overview__row traffic-overview__row--down"><span class="traffic-overview__side">↓ 下行</span><strong data-an="down">{{ (n.rate_down|default(0))|bytes_label }}/s</strong><span class="traffic-overview__total" data-an="down_total">累计 {{ (n.down_total or 0)|bytes_label }}</span></div>
     </div>
     <div class="resource-section">
       {% set cpu_v = m.cpu_pct|default(0)|float %}{% set cpu_c = 'pc-blue' if cpu_v <= 50 else ('pc-yellow' if cpu_v <= 80 else 'pc-red') %}
