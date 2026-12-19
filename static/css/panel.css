@@ -918,7 +918,7 @@ html[data-theme="dark"] .conn-strip .conn-bar-row span{color:#9aa4b2}
 .admin-node-actions summary{cursor:pointer;font-size:12.5px;color:#165dff;font-weight:600}
 html[data-theme="dark"] .admin-node-actions{border-top-color:#21262d}
 
-/* ===== 一条命令接入 (panel-style access panel) ===== */
+/* ===== 一键安装Agent (panel-style access panel) ===== */
 .access-panel{padding:16px 18px}
 .access-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}
 .access-head__title{display:flex;align-items:center;gap:8px}
