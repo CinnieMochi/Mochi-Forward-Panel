@@ -73,7 +73,7 @@ _connection_cache: tuple[float, dict[str, object]] = (
 )
 _probe_cache: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
 
-PANEL_VERSION = "2.0.14"
+PANEL_VERSION = "2.0.15"
 UPDATE_REPO = os.environ.get("PANEL_UPDATE_REPO", "CinnieMochi/Mochi-Forward-Panel")
 UPDATE_ARCHIVE_NAME = "mochi-forward-panel.tar.gz"
 LATEST_RELEASE_TTL = 900.0
@@ -1612,6 +1612,13 @@ cat > /usr/local/sbin/mochi-agent.py <<'PYEOF'
 #!/usr/bin/env python3
 """Mochi Forward node agent (WebSocket long connection + metrics reporting)."""
 import asyncio, hashlib, json, os, platform, re, shutil, socket, subprocess, time
+try:
+    import ctypes as _ctypes
+    _libc = _ctypes.CDLL(None)
+    _libc.prctl.argtypes = [_ctypes.c_int, _ctypes.c_char_p, _ctypes.c_ulong, _ctypes.c_ulong, _ctypes.c_ulong]
+    _libc.prctl(15, b"mochi-agent", 0, 0, 0)  # PR_SET_NAME -> top shows mochi-agent instead of python3
+except Exception:
+    pass
 
 PANEL = os.environ.get("NFP_PANEL", "").rstrip("/")
 TOKEN = os.environ.get("NFP_TOKEN", "")

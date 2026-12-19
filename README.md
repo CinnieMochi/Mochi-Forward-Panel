@@ -1,6 +1,6 @@
 # Mochi Forward Panel
 
-> 基于 nftables 的端口转发管理面板（**v2.0.14**）—— 多节点 Agent、WebSocket 长连接、实时流量/连接/延迟监控、全站管理与审计。
+> 基于 nftables 的端口转发管理面板（**v2.0.15**）—— 多节点 Agent、WebSocket 长连接、实时流量/连接/延迟监控、全站管理与审计。
 
 ## 一键安装
 
@@ -116,6 +116,7 @@ requirements.txt
 
 ## 版本记录
 
+- **v2.0.15**：节点 Agent 启动时通过 prctl(PR_SET_NAME) 将进程名设为 mochi-agent，top / ps -o comm 直接显示 mochi-agent 而不是 python3
 - **v2.0.14**：修复今日流量重复计入（节点流量已写入 traffic_buckets，今日流量改为仅按 buckets 统计；全站概览用户行今日流量同步改为 buckets 按 owner 统计）
 
 - **v2.0.13**：可用节点右上角在线数改为按实际节点卡片统计（去除遗留的本机 +1），并每秒随 /api/nodes_live 实时更新在线/总数
