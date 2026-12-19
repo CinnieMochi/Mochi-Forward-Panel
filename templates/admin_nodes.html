@@ -2,8 +2,8 @@
 {% from '_icons.html' import phead %}
 {% block title %}节点管理 · Mochi Forward{% endblock %}{% block page_name %}节点管理{% endblock %}
 {% block content %}
-{{ phead('chip', '节点管理', '添加节点后把一键命令粘贴到目标 VPS 的 root 终端执行；每个节点使用独立密钥，Agent 只出站连接面板。') }}
-<section class="panel mb16 access-panel">
+{% call phead('chip', '节点管理', '添加节点后把一键命令粘贴到目标 VPS 的 root 终端执行；每个节点使用独立密钥，Agent 只出站连接面板。') %}<button class="access-settings" type="button" data-dialog-open="add-node-dialog">接入设置</button>{% endcall %}
+{% if new_command %}<section class="panel mb16 access-panel" data-access-panel data-access-node="{{ new_node_id or '' }}" data-access-node-name="{{ new_node_name or '' }}">
   <div class="access-head">
     <div class="access-head__title"><span class="access-head__ico"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><circle cx="24" cy="24" r="18"/><path d="M6 24h36M24 6c6 5 9 11 9 18s-3 13-9 18c-6-5-9-11-9-18s3-13 9-18z"/></svg></span><h2>一条命令接入</h2></div>
     <button class="access-settings" type="button" data-dialog-open="add-node-dialog"><svg viewBox="0 0 48 48" width="14" height="14" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"><circle cx="24" cy="24" r="7"/><path d="M24 4v7M24 37v7M4 24h7M37 24h7M10 10l5 5M33 33l5 5M38 10l-5 5M15 33l-5 5"/></svg> 接入设置</button>
@@ -35,7 +35,9 @@
   </div>
   
 <div class="access-foot access-foot--end"><span class="access-foot__note">请通过 SSH 登录目标机后粘贴上述命令执行</span></div>
-</section>
+</section>{% endif %}
+{% if access_connected_name %}<section class="panel mb16 access-connected"><div class="panel-heading"><div><h2>节点「{{ access_connected_name }}」已上线</h2><p>已检测到 Agent 连接，一键接入命令已自动关闭。</p></div></div></section>{% endif %}
+<section class="panel mb16 access-connected" data-access-connected hidden><div class="panel-heading"><div><h2>节点「<span data-access-connected-name></span>」已上线</h2><p>已检测到 Agent 连接，一键接入命令已自动关闭。</p></div></div></section>
 <dialog id="add-node-dialog" class="confirm-dialog"><form method="post" action="{{ url_for('admin_nodes') }}" class="dialog-card">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <div class="panel-heading"><div><h2>接入设置 · 新建节点授权</h2><p>生成该节点专属的一键接入命令（Token 只显示一次）</p></div><button class="icon-button" type="button" data-dialog-close aria-label="关闭">×</button></div>
@@ -159,7 +161,7 @@
       <div class="panel-heading"><div><h2>确认删除节点 <span data-emoji>{{ n.name }}</span></h2><p>此操作不可撤销，需要多步确认</p></div><button class="icon-button" type="button" data-dialog-close aria-label="关闭">×</button></div>
       <div class="dialog-body confirm-copy">
         <p>将一并清除该节点下的<b>全部转发规则</b>、累计用量、统计与每日流量数据、以及该节点的用户分配记录。</p>
-        <label class="confirm-check"><input type="checkbox" name="confirm_delete" value="1" required data-confirm-check> <span>我已知晓：上述数据将被永久删除，且该节点必须先卸载 Agent（或确认已离线）</span></label>
+        <label class="confirm-check"><input type="checkbox" name="confirm_delete" value="1" required data-confirm-check> <span>我已知晓：上述数据将被永久删除，删除后节点机上的 nft 转发规则不会自动清除，请务必先确认已在目标机卸载 Agent</span></label>
         <label class="confirm-name">请输入节点完整名称以确认：
           <code data-expected-name="{{ n.name }}">{{ n.name }}</code>
           <input type="text" name="confirm_name" autocomplete="off" required placeholder="在此输入完整节点名称" data-confirm-name data-expected="{{ n.name }}">

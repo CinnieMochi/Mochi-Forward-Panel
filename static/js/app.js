@@ -1163,6 +1163,15 @@
           chip.appendChild(document.createTextNode(n.online === false ? "离线" : "在线"));
         }
       });
+      const _ap = document.querySelector("[data-access-panel]");
+      if (_ap && _ap.dataset.accessNode) {
+        const _nd = (data.nodes || {})[_ap.dataset.accessNode];
+        if (_nd && _nd.online) {
+          _ap.hidden = true;
+          const _cn = document.querySelector("[data-access-connected]");
+          if (_cn) { const _nm = _cn.querySelector("[data-access-connected-name]"); if (_nm) _nm.textContent = _ap.dataset.accessNodeName || ""; _cn.hidden = false; }
+        }
+      }
     } catch (e) {} finally { busy = false; }
   }
   refresh();
