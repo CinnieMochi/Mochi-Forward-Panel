@@ -73,7 +73,7 @@ _connection_cache: tuple[float, dict[str, object]] = (
 )
 _probe_cache: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
 
-PANEL_VERSION = "2.0.19"
+PANEL_VERSION = "2.0.20"
 UPDATE_REPO = os.environ.get("PANEL_UPDATE_REPO", "CinnieMochi/Mochi-Forward-Panel")
 UPDATE_ARCHIVE_NAME = "mochi-forward-panel.tar.gz"
 LATEST_RELEASE_TTL = 900.0
@@ -3936,7 +3936,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         previous_hour = current_hour - timedelta(hours=1)
         previous_params: list[Any] = [previous_hour.strftime(UTC_TIME_FORMAT), current_hour.strftime(UTC_TIME_FORMAT)]
         previous_owner_filter = ""
-        if user["role"] != "admin":
+        if not _scope_all:
             previous_owner_filter = " AND owner_id=?"
             previous_params.append(user["id"])
         previous_usage = connection.execute(
