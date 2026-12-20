@@ -1250,3 +1250,41 @@ html[data-theme="dark"] .version-dialog .dialog-card{background:#161b22}
   .stat-card .stat-value,.stat-value{font-size:22px !important}
   .shell{padding:74px 10px 40px}
 }
+
+/* ===== v2.0.22: login dark theme (no light flash in dark mode) + remember-me checkbox ===== */
+.login-light-shell .login-form-wrap label.login-remember{display:flex;align-items:center;gap:8px;margin-top:-6px;color:#3b4657;font-size:13px;font-weight:500;cursor:pointer;user-select:none;line-height:1.4}
+.login-light-shell .login-form-wrap label.login-remember input[type="checkbox"]{width:16px!important;height:16px!important;min-height:0!important;padding:0!important;margin:0;flex:0 0 16px;accent-color:#1677ff;border:1px solid #c4d3e7;background:#fff;box-shadow:none;cursor:pointer}
+.login-light-shell .login-form-wrap label.login-remember input[type="checkbox"]:focus{outline:2px solid rgba(22,119,255,.35);outline-offset:2px}
+.login-light-shell .login-form-wrap label.login-remember span{color:inherit;font-size:13px}
+html[data-theme="dark"] .login-light-shell{background:#0d1016;color:#e6edf3;color-scheme:dark}
+html[data-theme="dark"] .login-light-shell:before{background:linear-gradient(rgba(117,145,190,.055) 1px,transparent 1px),linear-gradient(90deg,rgba(117,145,190,.055) 1px,transparent 1px);background-size:60px 60px}
+html[data-theme="dark"] .login-light-shell:after{background:radial-gradient(circle,rgba(23,119,255,.17),transparent 67%)}
+html[data-theme="dark"] .login-light-shell .login-header{border-bottom-color:rgba(151,173,210,.15)}
+html[data-theme="dark"] .login-light-shell .login-brand{color:#5da5ff}
+html[data-theme="dark"] .login-light-shell .login-brand small{color:#8391aa}
+html[data-theme="dark"] .login-light-shell .login-header-status{color:#9daac0}
+html[data-theme="dark"] .login-side-copy h1{color:#f5f8ff}
+html[data-theme="dark"] .login-side-copy .eyebrow{color:#5da5ff}
+html[data-theme="dark"] .login-side-copy>p:last-child{color:#a7b3c8}
+html[data-theme="dark"] .access-orbit{border-color:rgba(93,165,255,.22)}
+html[data-theme="dark"] .access-orbit:before,html[data-theme="dark"] .access-orbit:after{background:#0d1016;border-color:#5ca4ff;box-shadow:0 0 0 6px rgba(22,119,255,.12)}
+html[data-theme="dark"] .access-ticket{border-color:rgba(151,173,210,.18);background:rgba(20,28,43,.86);box-shadow:0 22px 55px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.04)}
+html[data-theme="dark"] .ticket-brand{color:#e6edf3}
+html[data-theme="dark"] .ticket-brand small{color:#7f8da5}
+html[data-theme="dark"] .ticket-core{border-color:rgba(151,173,210,.2);background:#111824}
+html[data-theme="dark"] .ticket-core:before,html[data-theme="dark"] .ticket-core:after{border-color:rgba(151,173,210,.14)}
+html[data-theme="dark"] .ticket-footer{border-top-color:rgba(151,173,210,.15);color:#9daac0}
+html[data-theme="dark"] .ticket-footer small{color:#7f8da5}
+html[data-theme="dark"] .login-light-shell .eyebrow{color:#5da5ff}
+html[data-theme="dark"] .login-light-shell .login-form-wrap{border-color:rgba(151,173,210,.16);background:rgba(20,28,43,.92);box-shadow:0 24px 60px rgba(0,0,0,.45)}
+html[data-theme="dark"] .login-light-shell .login-form-wrap h1{color:#f5f8ff}
+html[data-theme="dark"] .login-light-shell .login-form-wrap>.muted{color:#9aa8bf}
+html[data-theme="dark"] .login-light-shell .login-form-wrap label{color:#c9d3e3}
+html[data-theme="dark"] .login-light-shell .login-form-wrap input:not([type="checkbox"]){border-color:rgba(151,173,210,.2);background:#0f1520;color:#e6edf3}
+html[data-theme="dark"] .login-light-shell .login-form-wrap input:not([type="checkbox"]):hover{border-color:rgba(151,173,210,.35)}
+html[data-theme="dark"] .login-light-shell .login-form-wrap input:not([type="checkbox"]):focus{border-color:#1677ff;background:#0b1018}
+html[data-theme="dark"] .login-light-shell .input-with-icon span{color:#7f8da5}
+html[data-theme="dark"] .login-light-shell .login-footnote{color:#7f8da5}
+html[data-theme="dark"] .login-light-shell .login-form-wrap label.login-remember{color:#c9d3e3}
+html[data-theme="dark"] .login-light-shell .login-form-wrap label.login-remember span{color:#c9d3e3}
+html[data-theme="dark"] .login-light-shell .login-form-wrap label.login-remember input[type="checkbox"]{border-color:rgba(151,173,210,.35);background:#0f1520}

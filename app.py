@@ -73,7 +73,7 @@ _connection_cache: tuple[float, dict[str, object]] = (
 )
 _probe_cache: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
 
-PANEL_VERSION = "2.0.21"
+PANEL_VERSION = "2.0.22"
 UPDATE_REPO = os.environ.get("PANEL_UPDATE_REPO", "CinnieMochi/Mochi-Forward-Panel")
 UPDATE_ARCHIVE_NAME = "mochi-forward-panel.tar.gz"
 LATEST_RELEASE_TTL = 900.0
@@ -1647,6 +1647,7 @@ try:
 except Exception:
     pass
 
+AGENT_VERSION = "agent-v1.0.1"
 PANEL = os.environ.get("NFP_PANEL", "").rstrip("/")
 TOKEN = os.environ.get("NFP_TOKEN", "")
 STATE_PATH = "/etc/mochi-agent/state.json"
@@ -1886,7 +1887,7 @@ def system_metrics():
 def build_heartbeat():
     state = _load_state()
     sm = system_metrics()
-    return {"hostname": socket.gethostname(), "address": _address(), "agent_version": "3.0-ws",
+    return {"hostname": socket.gethostname(), "address": _address(), "agent_version": AGENT_VERSION,
             "info": {"cpus": os.cpu_count(), "load": _load(), "mem": "%.0f%%" % (sm.get("mem_pct", 0) or 0), "kernel": platform.release()},
             "nft_status": state.get("applied", ""), "nft_error": state.get("last_error", "")}
 
@@ -2046,6 +2047,8 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
         SESSION_COOKIE_SECURE=os.environ.get("PANEL_COOKIE_SECURE", "1") == "1",
+        PERMANENT_SESSION_LIFETIME=timedelta(days=7),
+        SESSION_REFRESH_EACH_REQUEST=False,
         MAX_CONTENT_LENGTH=MAX_AVATAR_BYTES + 64 * 1024,
         POLICY_SCHEDULER_ENABLED=os.environ.get("PANEL_POLICY_SCHEDULER", "1") == "1",
     )
@@ -2230,6 +2233,8 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
             "state_label": {"online": "在线", "offline": "离线", "pending": "等待接入"}[state],
             "hostname": row["hostname"],
             "address": row["address"],
+            "agent_version": str((row["agent_version"] if "agent_version" in row.keys() else "") or ""),
+            "last_seen": last_seen,
             "info": info,
             "mem_pct": mem_pct,
             "display_ip": str((row["display_ip"] if "display_ip" in row.keys() else "") or row["address"] or ""),
@@ -2431,6 +2436,10 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
                 metrics = json.loads(row["metrics"] or "{}")
             except Exception:
                 metrics = {}
+            try:
+                info = json.loads(row["info"] or "{}")
+            except Exception:
+                info = {}
             online = False
             try:
                 if row["last_seen"]:
@@ -2440,7 +2449,11 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
             out[str(nid)] = {"conn": int(st["c"] or 0), "up": float(st["up"] or 0), "down": float(st["down"] or 0),
                              "total": up_total + down_total, "up_total": up_total, "down_total": down_total,
                              "cpu": metrics.get("cpu_pct"), "mem": metrics.get("mem_pct"), "disk": metrics.get("disk_pct"),
-                             "tcp_conns": metrics.get("tcp_conns"), "udp_conns": metrics.get("udp_conns"), "load": metrics.get("load"), "online": online}
+                             "uptime": metrics.get("uptime"), "net_rx_bps": metrics.get("net_rx_bps"), "net_tx_bps": metrics.get("net_tx_bps"),
+                             "tcp_conns": metrics.get("tcp_conns"), "udp_conns": metrics.get("udp_conns"), "load": metrics.get("load"),
+                             "agent_version": str(row["agent_version"] or ""), "hostname": str(row["hostname"] or ""),
+                             "address": str(row["address"] or ""), "kernel": str(info.get("kernel", "") or ""),
+                             "last_seen_short": str(row["last_seen"] or "")[:16], "online": online}
         return jsonify({"nodes": out, "ts": now()})
 
     @app.get("/api/admin/overview_live")
@@ -3036,11 +3049,13 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
                 flash("用户名/邮箱或密码错误。", "error")
                 return render_template("login.html", **page_context())
             _clear_failed_logins(address)
+            remember = request.form.get("remember", "") in ("1", "on", "true", "yes")
             session.clear()
             session["user_id"] = user["id"]
             session["session_version"] = int(user["session_version"])
             session["csrf_token"] = secrets.token_urlsafe(32)
-            add_audit("login", user["identity_id"], f"username={user['username']}; 登录成功", actor_id=user["id"])
+            session.permanent = remember  # unchecked: browser-session cookie; checked: 7-day persistent cookie
+            add_audit("login", user["identity_id"], f"username={user['username']}; 登录成功; remember={'1' if remember else '0'}", actor_id=user["id"])
             get_db().commit()
             return redirect(url_for("overview"))
         return render_template("login.html", **page_context())

@@ -1168,6 +1168,20 @@
           [...chip.childNodes].forEach((node) => { if (node.nodeType === 3) node.remove(); });
           chip.appendChild(document.createTextNode(n.online === false ? "离线" : "在线"));
         }
+        const dlg = document.getElementById("node-detail-" + id);
+        if (dlg) {
+          const sd = (k, t) => { const el = dlg.querySelector('[data-nd="' + k + '"]'); if (el) el.textContent = t; };
+          sd("disk", (n.disk !== null && n.disk !== undefined) ? n.disk + "%" : "—");
+          sd("uptime", (n.uptime !== null && n.uptime !== undefined) ? (Math.floor((Number(n.uptime) || 0) / 3600) + " 小时") : "—");
+          sd("kernel", n.kernel || "—");
+          sd("agent_version", n.agent_version || "—");
+          sd("net_rx", (n.net_rx_bps !== null && n.net_rx_bps !== undefined) ? fmtB(n.net_rx_bps) + "/s" : "—");
+          sd("net_tx", (n.net_tx_bps !== null && n.net_tx_bps !== undefined) ? fmtB(n.net_tx_bps) + "/s" : "—");
+          sd("hostname", n.hostname || "—");
+          sd("address", n.address || "—");
+          sd("state_label", n.online === false ? "离线" : "在线");
+          sd("last_seen", n.last_seen_short || "从未");
+        }
       });
       const _ap = document.querySelector("[data-access-panel]");
       if (_ap && _ap.dataset.accessNode) {

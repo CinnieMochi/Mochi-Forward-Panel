@@ -12,6 +12,8 @@ INSTALL_DIR="/opt/$APP_NAME"
 DATA_DIR="/var/lib/$APP_NAME"
 ENV_FILE="/etc/$APP_NAME.env"
 SERVICE_FILE="/etc/systemd/system/$APP_NAME.service"
+WS_SERVICE_NAME="mochi-forward-ws"
+WS_SERVICE_FILE="/etc/systemd/system/$WS_SERVICE_NAME.service"
 CADDY_SNIPPET="/etc/caddy/conf.d/$APP_NAME.caddy"
 CADDY_MAIN="/etc/caddy/Caddyfile"
 DEFAULT_REPOSITORY="CinnieMochi/Mochi-Forward-Panel"
@@ -31,6 +33,7 @@ RELEASE_VERSION="latest"
 LANG_EXPLICIT=0
 NON_INTERACTIVE=0
 ASSUME_YES=0
+CLI_DIRECT=0
 PURGE_DATA=0
 KEEP_RULES=0
 SOURCE_DIR=""
@@ -260,7 +263,11 @@ fi
 usage() {
     if [[ "$LANG_CODE" == "en" ]]; then
         cat <<'EOF'
-Usage: sudo bash install.sh [options]
+Usage: sudo bash install.sh            # interactive menu (recommended)
+       sudo bash install.sh [options]  # direct / non-interactive install
+
+Run without options to open the interactive menu: install or update the panel,
+switch access mode (domain HTTPS <-> IP HTTP), uninstall, view status, exit.
 
 Access mode
   --access https         Domain + HTTPS through Caddy (default)
@@ -287,7 +294,11 @@ For non-interactive installation pass the password through NFP_ADMIN_PASSWORD.
 EOF
     else
         cat <<'EOF'
-用法: sudo bash install.sh [选项]
+用法: sudo bash install.sh            # 交互式菜单（推荐）
+       sudo bash install.sh [选项]   # 直接 / 非交互安装
+
+不带参数运行会进入交互式菜单：安装 / 更新面板、切换访问方式（域名 HTTPS ↔ IP+端口 HTTP）、
+卸载面板、查看运行状态与日志、退出。
 
 访问方式
   --access https         域名 + Caddy 自动 HTTPS（默认）
@@ -318,11 +329,11 @@ EOF
 while (($#)); do
     case "$1" in
         --lang) [[ $# -ge 2 ]] || die "--lang requires a value"; LANG_CODE="$2"; LANG_EXPLICIT=1; shift 2 ;;
-        --access) [[ $# -ge 2 ]] || die "--access requires https|http"; ACCESS_MODE="$2"; shift 2 ;;
-        --domain) [[ $# -ge 2 ]] || die "--domain requires a value"; DOMAIN="$2"; shift 2 ;;
-        --email) [[ $# -ge 2 ]] || die "--email requires a value"; EMAIL="$2"; shift 2 ;;
-        --port) [[ $# -ge 2 ]] || die "--port requires a value"; HTTP_PORT="$2"; shift 2 ;;
-        --admin) [[ $# -ge 2 ]] || die "--admin requires a value"; ADMIN_USERNAME="$2"; shift 2 ;;
+        --access) [[ $# -ge 2 ]] || die "--access requires https|http"; ACCESS_MODE="$2"; CLI_DIRECT=1; shift 2 ;;
+        --domain) [[ $# -ge 2 ]] || die "--domain requires a value"; DOMAIN="$2"; CLI_DIRECT=1; shift 2 ;;
+        --email) [[ $# -ge 2 ]] || die "--email requires a value"; EMAIL="$2"; CLI_DIRECT=1; shift 2 ;;
+        --port) [[ $# -ge 2 ]] || die "--port requires a value"; HTTP_PORT="$2"; CLI_DIRECT=1; shift 2 ;;
+        --admin) [[ $# -ge 2 ]] || die "--admin requires a value"; ADMIN_USERNAME="$2"; CLI_DIRECT=1; shift 2 ;;
         --repo) [[ $# -ge 2 ]] || die "--repo requires OWNER/REPO"; REPOSITORY="$2"; shift 2 ;;
         --version) [[ $# -ge 2 ]] || die "--version requires a tag"; RELEASE_VERSION="$2"; shift 2 ;;
         --non-interactive) NON_INTERACTIVE=1; shift ;;
@@ -362,11 +373,11 @@ do_uninstall() {
         read -r -p "$(t uninstall_confirm)" answer
         [[ "$answer" == "yes" ]] || { warn "$(t uninstall_cancelled)"; return 1; }
     fi
-    systemctl stop "$APP_NAME" >/dev/null 2>&1 || true
-    systemctl disable "$APP_NAME" >/dev/null 2>&1 || true
+    systemctl stop "$APP_NAME" "$WS_SERVICE_NAME" >/dev/null 2>&1 || true
+    systemctl disable "$APP_NAME" "$WS_SERVICE_NAME" >/dev/null 2>&1 || true
     log "$(t uninstall_stopped)"
 
-    rm -f "$SERVICE_FILE"
+    rm -f "$SERVICE_FILE" "$WS_SERVICE_FILE"
     rm -f /usr/local/sbin/nfpctl
     systemctl daemon-reload || true
     log "$(t uninstall_service)"
@@ -418,6 +429,7 @@ if [[ "$ACTION" == "uninstall" ]]; then
     exit 0
 fi
 
+do_install() {
 new_install=0
 [[ -f "$DATA_DIR/panel.db" ]] || new_install=1
 previous_mode=""
@@ -624,6 +636,14 @@ systemctl enable "$APP_NAME"
 systemctl restart "$APP_NAME" || warn "first start returned non-zero; waiting for readiness below"
 log "$(t unit_done)"
 
+# WebSocket bridge used by node Agents (ws_agent.py on 127.0.0.1:8109)
+if [[ -f "$INSTALL_DIR/deploy/$WS_SERVICE_NAME.service" ]]; then
+    cp "$INSTALL_DIR/deploy/$WS_SERVICE_NAME.service" "$WS_SERVICE_FILE"
+    systemctl daemon-reload
+    systemctl enable "$WS_SERVICE_NAME"
+    systemctl restart "$WS_SERVICE_NAME" || warn "ws bridge first start returned non-zero; check: journalctl -u $WS_SERVICE_NAME -n 50"
+fi
+
 if [[ "$ACCESS_MODE" == "https" ]]; then
     install -d -o caddy -g caddy -m 0750 /etc/caddy/conf.d /var/log/caddy
     [[ -f "$CADDY_MAIN" ]] || install -o root -g root -m 0644 /dev/null "$CADDY_MAIN"
@@ -705,4 +725,102 @@ log "$(t summary_status "$APP_NAME")"
 log "$(t summary_logs "$APP_NAME")"
 if [[ "$ACCESS_MODE" == "http" ]]; then
     log "$(t switch_hint)"
+fi
+    return 0
+}
+
+reset_install_fields() {
+    ACCESS_MODE=""
+    DOMAIN=""
+    EMAIL=""
+    HTTP_PORT="$DEFAULT_HTTP_PORT"
+    ADMIN_USERNAME="admin"
+    ADMIN_PASSWORD=""
+    SOURCE_DIR=""
+    TEMP_DIR=""
+    ACTION="install"
+}
+
+do_show_status() {
+    local mode bind mode_display bind_display unit
+    printf '\n\033[1;36m── 面板运行状态 ──────────────────────────────\033[0m\n'
+    for unit in "$APP_NAME" "$WS_SERVICE_NAME" caddy nftables; do
+        printf '  %-28s %s\n' "$unit" "$(systemctl is-active "$unit" 2>/dev/null || true)"
+    done
+    if [[ -f "$ENV_FILE" ]]; then
+        mode="$(existing_access_mode)"
+        bind="$(env_value PANEL_BIND)"
+        mode_display="$mode"; [[ -n "$mode_display" ]] || mode_display="未知"
+        bind_display="$bind"; [[ -n "$bind_display" ]] || bind_display="未知"
+        printf '  访问方式: %s  监听: %s\n' "$mode_display" "$bind_display"
+    fi
+    if [[ -f "$DATA_DIR/panel.db" ]]; then
+        printf '  数据目录: %s\n' "$DATA_DIR"
+    else
+        printf '  数据目录: 尚未安装\n'
+    fi
+    printf '  最近日志 (journalctl -u %s -n 8):\n' "$APP_NAME"
+    journalctl -u "$APP_NAME" -n 8 --no-pager 2>/dev/null | sed 's/^/    /' || true
+    printf '\n'
+}
+
+main_menu() {
+    local choice mode mode_display prompt
+    while :; do
+        mode="$(existing_access_mode)"
+        mode_display="$mode"; [[ -n "$mode_display" ]] || mode_display="http"
+        printf '\n\033[1;34m╔══════════════════════════════════════════════════════╗\033[0m\n'
+        printf '\033[1;34m║\033[0m        Mochi Forward Panel · 一键安装菜单           \033[1;34m║\033[0m\n'
+        printf '\033[1;34m╚══════════════════════════════════════════════════════╝\033[0m\n'
+        if [[ -d "$INSTALL_DIR" || -f "$ENV_FILE" ]]; then
+            printf '  当前状态: 已安装（访问方式: %s）\n' "$mode_display"
+        else
+            printf '  当前状态: 未安装\n'
+        fi
+        printf '  ──────────────────────────────────────────────────────\n'
+        printf '   \033[1;32m1)\033[0m 安装 / 更新面板（保留数据库与配置）\n'
+        printf '   \033[1;32m2)\033[0m 切换访问方式（域名 HTTPS ↔ IP+端口 HTTP）\n'
+        printf '   \033[1;32m3)\033[0m 卸载面板\n'
+        printf '   \033[1;32m4)\033[0m 查看运行状态与日志\n'
+        printf '   \033[1;32m5)\033[0m 退出\n'
+        printf '  ──────────────────────────────────────────────────────\n'
+        prompt="请输入选项 [1-5]: "
+        [[ "$LANG_CODE" == "en" ]] && prompt="Select an option [1-5]: "
+        read -r -p "$prompt" choice || break
+        case "$choice" in
+            1)
+                reset_install_fields
+                do_install || warn "安装流程未完成，请查看上方日志"
+                ;;
+            2)
+                if [[ ! -d "$INSTALL_DIR" && ! -f "$SERVICE_FILE" ]]; then
+                    warn "尚未安装面板，请先选择 1 安装。"
+                else
+                    reset_install_fields
+                    do_install || warn "切换流程未完成，请查看上方日志"
+                fi
+                ;;
+            3)
+                reset_install_fields
+                do_uninstall || true
+                ;;
+            4)
+                do_show_status
+                ;;
+            5)
+                printf '\n  已退出，再见。\n\n'
+                break
+                ;;
+            *)
+                warn "无效选项，请输入 1-5"
+                ;;
+        esac
+    done
+}
+
+if [[ $NON_INTERACTIVE -eq 0 && $CLI_DIRECT -eq 0 ]]; then
+    [[ -t 0 ]] || die "$(t need_tty)"
+    main_menu
+else
+    do_install
 fi

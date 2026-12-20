@@ -1,0 +1,16 @@
+[Unit]
+Description=Mochi Forward Agent WebSocket bridge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/mochi-forward-panel
+EnvironmentFile=/etc/mochi-forward-panel.env
+Environment=NFP_INTERNAL_PANEL=http://127.0.0.1:8108
+ExecStart=/opt/mochi-forward-panel/.venv/bin/python /opt/mochi-forward-panel/ws_agent.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

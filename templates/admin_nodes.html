@@ -84,17 +84,17 @@
       <button class="tool-btn tool-btn--danger" type="button" title="删除节点" aria-label="删除节点" data-dialog-open="delete-node-{{ n.id }}"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"><path d="M10 14h28M18 14V8h12v6M14 14l2 26h16l2-26M20 21v12M28 21v12"/></svg></button>
     </div>
     <dialog id="node-detail-{{ n.id }}" class="confirm-dialog node-admin-dialog"><div class="dialog-card">
-      <div class="panel-heading"><div><h2>节点详情 · #{{ n.id }} <span data-emoji>{{ n.name }}</span></h2><p>{{ n.state_label }} · 最近心跳 {{ n.last_seen_short or '从未' }}</p></div><button class="icon-button" type="button" data-dialog-close aria-label="关闭">×</button></div>
+      <div class="panel-heading"><div><h2>节点详情 · #{{ n.id }} <span data-emoji>{{ n.name }}</span></h2><p><span data-nd="state_label">{{ n.state_label }}</span> · 最近心跳 <span data-nd="last_seen">{{ n.last_seen_short or '从未' }}</span></p></div><button class="icon-button" type="button" data-dialog-close aria-label="关闭">×</button></div>
       <div class="dialog-body">
         <div class="decision-grid">
-          <div class="decision-item"><span>磁盘</span><strong>{% if m.disk_pct is defined %}{{ m.disk_pct }}%{% else %}—{% endif %}</strong></div>
-          <div class="decision-item"><span>在线时长</span><strong>{{ ((m.uptime|default(0)) // 3600) }} 小时</strong></div>
-          <div class="decision-item"><span>内核</span><strong>{{ n.info.kernel|default('—') }}</strong></div>
-          <div class="decision-item"><span>Agent 版本</span><strong>{{ n.agent_version|default('—') }}</strong></div>
-          <div class="decision-item"><span>网卡接收</span><strong>{{ (m.net_rx_bps|default(0))|bytes_label }}/s</strong></div>
-          <div class="decision-item"><span>网卡发送</span><strong>{{ (m.net_tx_bps|default(0))|bytes_label }}/s</strong></div>
-          <div class="decision-item"><span>主机名</span><strong>{{ n.hostname|default('—') }}</strong></div>
-          <div class="decision-item"><span>上报地址</span><strong>{{ n.address|default('—') }}</strong></div>
+          <div class="decision-item"><span>磁盘</span><strong data-nd="disk">{% if m.disk_pct is defined %}{{ m.disk_pct }}%{% else %}—{% endif %}</strong></div>
+          <div class="decision-item"><span>在线时长</span><strong data-nd="uptime">{{ ((m.uptime|default(0)) // 3600) }} 小时</strong></div>
+          <div class="decision-item"><span>内核</span><strong data-nd="kernel">{{ n.info.kernel|default('—') or '—' }}</strong></div>
+          <div class="decision-item"><span>Agent 版本</span><strong data-nd="agent_version">{{ n.agent_version|default('—') or '—' }}</strong></div>
+          <div class="decision-item"><span>网卡接收</span><strong data-nd="net_rx">{{ (m.net_rx_bps|default(0))|bytes_label }}/s</strong></div>
+          <div class="decision-item"><span>网卡发送</span><strong data-nd="net_tx">{{ (m.net_tx_bps|default(0))|bytes_label }}/s</strong></div>
+          <div class="decision-item"><span>主机名</span><strong data-nd="hostname">{{ n.hostname|default('—') or '—' }}</strong></div>
+          <div class="decision-item"><span>上报地址</span><strong data-nd="address">{{ n.address|default('—') or '—' }}</strong></div>
           <div class="decision-item"><span>入口显示 IP</span><strong>{{ n.display_ip|default('') or '未设置' }}</strong></div>
           <div class="decision-item"><span>全局限速</span><strong>{{ n.rate_limit_mbps|default(0) }} Mbps</strong></div>
           <div class="decision-item"><span>最大连接数</span><strong>{{ n.max_connections|default(0) or '不限' }}</strong></div>
