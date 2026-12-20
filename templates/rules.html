@@ -14,8 +14,8 @@
     <div class="rq-mini">
       <div class="rq-mini__ico"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"><path d="M10 12h28M10 22h28M10 32h28M10 42h20"/></svg></div>
       <div class="rq-mini__main">
-        <div class="rq-mini__num"><strong data-metric="rule-count">{{ total_rules }}</strong><span>/ {{ max_rules if max_rules else '不限' }}</span></div>
-        <progress class="bar" max="100" value="{{ rule_pct }}"></progress>
+        <div class="rq-mini__num"><strong data-metric="rule-count">{{ total_rules }}</strong><span>/ <span data-metric="rule-max">{{ max_rules if max_rules else '不限' }}</span></span></div>
+        <progress class="bar" data-metric="rule-progress" max="100" value="{{ rule_pct }}"></progress>
         <small>规则用量</small>
       </div>
     </div>

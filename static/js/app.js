@@ -247,6 +247,73 @@
     if (label) label.textContent = Math.round(displayed).toString();
         gauge.setAttribute("aria-label", `本期已使用 ${formatBytes(usage)}，总额 ${formatBytes(quota)}，已用 ${percentage.toFixed(1)}%`);
   };
+  const renderOverviewPackages = (packages) => {
+    const grid = document.querySelector('[data-metric="ov-package-grid"]');
+    if (!grid) return;
+    const empty = document.querySelector('[data-metric="ov-package-empty"]');
+    const items = Array.isArray(packages) ? packages : [];
+    grid.replaceChildren();
+    items.forEach((p) => {
+      const a = document.createElement("a");
+      a.className = "qpack";
+      a.href = grid.dataset.packagesHref || "/packages";
+      const top = document.createElement("div"); top.className = "qpack__top";
+      const title = document.createElement("strong"); title.textContent = p.label;
+      const tag = document.createElement("span"); tag.className = "tag-green"; tag.textContent = p.exhausted ? "已用完" : "使用中";
+      top.append(title, tag);
+      const big = document.createElement("div"); big.className = "qpack__big";
+      const used = document.createElement("strong"); used.textContent = p.used_label;
+      const sub = document.createElement("span"); sub.textContent = "已用 / " + p.label;
+      big.append(used, sub);
+      const meta = document.createElement("span"); meta.className = "qpack__meta";
+      meta.textContent = "到期 " + (p.expires_at ? formatUtcStamp(p.expires_at) : "永不到期");
+      a.append(top, big, meta);
+      grid.append(a);
+    });
+    grid.hidden = items.length === 0;
+    if (empty) empty.hidden = items.length > 0;
+  };
+  const renderPackagesPage = (packages) => {
+    const grid = document.querySelector('[data-metric="pkg-grid"]');
+    if (!grid) return;
+    const empty = document.querySelector('[data-metric="pkg-empty"]');
+    const items = Array.isArray(packages) ? packages : [];
+    grid.replaceChildren();
+    items.forEach((p) => {
+      const card = document.createElement("div"); card.className = "pkg-card";
+      const tag = document.createElement("span"); tag.className = "pkg-tag"; tag.textContent = p.label;
+      const num = document.createElement("strong"); num.className = "pkg-num"; num.textContent = p.used_label + " ";
+      const subSmall = document.createElement("small"); subSmall.className = "pkg-sub"; subSmall.textContent = "已用 / " + p.label; num.append(subSmall);
+      const bar = document.createElement("progress"); bar.className = "bar"; bar.max = 100; bar.value = Number(p.percent) || 0;
+      const state = document.createElement("span"); state.className = "pkg-sub"; state.textContent = p.exhausted ? "已用完" : ("剩余 " + (p.remaining_label || ""));
+      const exp = document.createElement("span"); exp.className = "pkg-sub"; exp.textContent = "到期：" + (p.expires_at ? formatUtcStamp(p.expires_at) : "永不到期");
+      card.append(tag, num, bar, state, exp);
+      if (p.note) { const note = document.createElement("span"); note.className = "pkg-sub"; note.textContent = "备注：" + p.note; card.append(note); }
+      grid.append(card);
+    });
+    grid.hidden = items.length === 0;
+    if (empty) empty.hidden = items.length > 0;
+  };
+  const applyOverviewTotals = (totals) => {
+    const T = totals || {};
+    const setAll = (name, text) => document.querySelectorAll('[data-metric="' + name + '"]').forEach((node) => { node.textContent = text; });
+    if (T.available_label !== undefined) setAll("available", T.available_label);
+    if (T.remaining_label !== undefined) setAll("remaining", T.remaining_label);
+    if (T.cycle_total_label !== undefined) setAll("cycle-total", T.cycle_total_label);
+    if (T.package_count !== undefined) setAll("package-count", T.package_count + " 个");
+    if (T.lifetime_label !== undefined) setAll("total-used", T.lifetime_label);
+    if (T.used_percent_text !== undefined) setAll("used-percent", T.used_percent_text + "%");
+    if (T.used_percent !== undefined) document.querySelectorAll('[data-metric="used-ring"]').forEach((el) => { el.setAttribute("stroke-dasharray", T.used_percent + " 100"); });
+    if (T.rule_left !== undefined) setAll("rule-left-kv", String(T.rule_left));
+    if (T.max_rules !== undefined) setAll("rule-max", T.max_rules ? String(T.max_rules) : "不限");
+    if (T.rule_percent !== undefined) document.querySelectorAll('[data-metric="rule-progress"]').forEach((el) => { el.value = Number(T.rule_percent) || 0; });
+    if (T.rule_left !== undefined && T.max_rules !== undefined) {
+      const rc = Number(T.ov_rule_count !== undefined ? T.ov_rule_count : T.rule_count) || 0;
+      setAll("rule-left-text", (T.max_rules && rc >= T.max_rules) ? "已达到规则上限" : ("还可创建 " + T.rule_left + " 条转发规则"));
+    }
+    renderOverviewPackages(T.monthly_packages);
+    renderPackagesPage(T.monthly_packages);
+  };
   async function loadOverview() {
     if (!overview || overviewBusy) return;
     overviewBusy = true;
@@ -310,6 +377,7 @@
       connectionPoints = connectionPoints.slice(-60);
       drawConnectionsSparkline();
       updateMonthlyQuota(data.totals);
+      applyOverviewTotals(data.totals);
       data.rules.forEach((rule) => {
         const row = document.querySelector(`[data-rule-id="${rule.id}"]`);
         if (!row) return;

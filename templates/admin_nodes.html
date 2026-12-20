@@ -12,20 +12,11 @@
     
     <div class="access-meta"><span class="mode-pill"><i></i>主动模式</span>{% if new_command %}<span class="access-expiry exp-green" data-countdown="{{ new_command_expires_at or '' }}">有效期剩余 10:00</span>{% else %}<span class="access-expiry">授权 10 分钟有效</span>{% endif %}</div>
   </div>
-  {% if new_command %}<div class="cmd-tabs" role="tablist">
-    <button class="cmd-tab active" type="button" data-cmd-tab="install">安装命令</button>
-    <button class="cmd-tab" type="button" data-cmd-tab="uninstall">卸载命令</button>
-  </div>
-  <div class="cmd-row" data-cmd-panel="install"{% if not new_command %} hidden{% endif %}>
+  {% if new_command %}<div class="cmd-row" data-cmd-panel="install">
     <code class="cmd-box" data-copy-source id="install-cmd">{{ new_command or '' }}</code>
     <button class="button primary cmd-copy" type="button" data-copy-target>复制</button>
     {% if new_node_id %}<form method="post" action="{{ url_for('admin_node_delete', node_id=new_node_id) }}" class="cmd-revoke-form"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="confirm_delete" value="1"><button class="cmd-revoke" type="submit"><svg viewBox="0 0 48 48" width="13" height="13" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"><path d="M10 14h28M18 14V8h12v6M14 14l2 26h16l2-26M20 21v12M28 21v12"/></svg> 撤销安装授权</button></form>{% endif %}
-  </div>
-  <div class="cmd-row" data-cmd-panel="uninstall" hidden>
-    <code class="cmd-box" id="uninstall-cmd">curl -fsSL {{ request.url_root.rstrip('/') }}/agent/uninstall.sh | sudo bash</code>
-    <button class="button primary cmd-copy" type="button" data-copy="curl -fsSL {{ request.url_root.rstrip('/') }}/agent/uninstall.sh | sudo bash">复制</button>
-  </div>
-  {% endif %}
+  </div>{% endif %}
   {% if not new_command and not access_connected_name %}<p class="access-hint access-hint--warn">当前没有待使用的安装授权：点击右上角「接入设置」填写节点名称，即可生成该节点专属的安装命令（Token 只显示这一次）。</p>{% endif %}
   <p class="access-hint access-hint--warn" data-expired-hint hidden>安装授权已过期（10 分钟有效），命令已失效，请点击右上角「接入设置」重新生成。</p>
   {% if access_connected_name %}<p class="access-hint access-hint--ok" data-access-connected-inline>节点「{{ access_connected_name }}」已上线：安装命令已自动失效并隐藏。</p>{% endif %}
@@ -37,6 +28,19 @@
     {% if access_connected_name %}<span class="access-status__pill access-status__pill--ok"><i></i>节点已上线</span><p>一键接入命令已自动关闭。</p>{% elif new_command or pending_nodes %}<span class="access-status__pill"><i></i>等待服务器连接…</span><p>通常在执行后 1 分钟内连上；连上后下方节点卡片会变为「在线」。</p>{% else %}<span class="access-status__pill access-status__pill--ok"><i></i>所有节点均已接入</span><p>当前没有等待接入的节点。</p>{% endif %}
   </div>
   
+  <div class="uninstall-block">
+    <div class="uninstall-title">一键卸载命令</div>
+    <div class="uninstall-row">
+      <div class="uninstall-label">① 面板卸载命令（在<b>面板机</b>的 root 终端执行）：停止并移除 mochi-forward-panel / mochi-forward-ws 服务、Caddy 站点与日志、nftables 转发表、环境文件、程序目录、数据库与全部备份</div>
+      <code class="cmd-box" id="panel-uninstall-cmd">curl -fsSL https://raw.githubusercontent.com/CinnieMochi/Mochi-Forward-Panel/main/install.sh -o /tmp/nfp-install.sh && sudo bash /tmp/nfp-install.sh --uninstall --yes --purge</code>
+      <button class="button secondary cmd-copy" type="button" data-copy="curl -fsSL https://raw.githubusercontent.com/CinnieMochi/Mochi-Forward-Panel/main/install.sh -o /tmp/nfp-install.sh && sudo bash /tmp/nfp-install.sh --uninstall --yes --purge">复制</button>
+    </div>
+    <div class="uninstall-row">
+      <div class="uninstall-label">② 节点 Agent 卸载命令（在<b>节点机</b>的 root 终端执行，不依赖面板在线）：停止并移除 mochi-agent 服务、程序、配置目录、nftables 转发表、持久化配置与临时文件</div>
+      <code class="cmd-box" id="agent-uninstall-cmd">sudo bash -c 'systemctl disable --now mochi-agent 2>/dev/null || true; rm -f /etc/systemd/system/mochi-agent.service /usr/local/sbin/mochi-agent.py /etc/nftables.d/port-forward.conf /tmp/mochi-agent.sh; rm -rf /etc/mochi-agent; rmdir /etc/nftables.d 2>/dev/null || true; systemctl daemon-reload 2>/dev/null || true; systemctl reset-failed mochi-agent 2>/dev/null || true; nft delete table ip port_forward 2>/dev/null || true; echo mochi-agent-removed'</code>
+      <button class="button secondary cmd-copy" type="button" data-copy="sudo bash -c 'systemctl disable --now mochi-agent 2>/dev/null || true; rm -f /etc/systemd/system/mochi-agent.service /usr/local/sbin/mochi-agent.py /etc/nftables.d/port-forward.conf /tmp/mochi-agent.sh; rm -rf /etc/mochi-agent; rmdir /etc/nftables.d 2>/dev/null || true; systemctl daemon-reload 2>/dev/null || true; systemctl reset-failed mochi-agent 2>/dev/null || true; nft delete table ip port_forward 2>/dev/null || true; echo mochi-agent-removed'">复制</button>
+    </div>
+  </div>
 <div class="access-foot access-foot--end"><span class="access-foot__note">请通过 SSH 登录目标机后粘贴上述命令执行</span></div>
 </section>
 <dialog id="add-node-dialog" class="confirm-dialog"><form method="post" action="{{ url_for('admin_nodes') }}" class="dialog-card">

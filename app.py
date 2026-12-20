@@ -73,7 +73,7 @@ _connection_cache: tuple[float, dict[str, object]] = (
 )
 _probe_cache: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
 
-PANEL_VERSION = "2.0.23"
+PANEL_VERSION = "2.0.24"
 UPDATE_REPO = os.environ.get("PANEL_UPDATE_REPO", "CinnieMochi/Mochi-Forward-Panel")
 UPDATE_ARCHIVE_NAME = "mochi-forward-panel.tar.gz"
 LATEST_RELEASE_TTL = 900.0
@@ -1102,6 +1102,103 @@ def package_bytes(
     connection: sqlite3.Connection, user: sqlite3.Row | dict[str, Any], at: datetime | None = None
 ) -> int:
     return package_breakdown(connection, user, 0, at)[0]
+
+
+def user_overview_snapshot(connection: sqlite3.Connection, user: sqlite3.Row | dict[str, Any], at: datetime | None = None) -> dict[str, Any]:
+    """All per-user numbers shown on the overview page (shared by page render and live API)."""
+    now_dt = at or datetime.now(timezone.utc)
+    usage = monthly_usage(connection, user, now_dt)
+    bonus, packages_raw = package_breakdown(connection, user, usage, now_dt)
+    packages: list[dict[str, Any]] = []
+    for p in packages_raw:
+        item = dict(p)
+        size = max(1, int(item.get("bytes") or 0))
+        used = int(item.get("used") or 0)
+        item["remaining_bytes"] = max(0, int(item.get("bytes") or 0) - used)
+        item["remaining_label"] = human_bytes(item["remaining_bytes"])
+        item["percent"] = round(min(100.0, used * 100.0 / size), 1)
+        packages.append(item)
+    base_quota = int(user["monthly_quota_bytes"] or 0)
+    cycle_total = base_quota + bonus if base_quota else bonus
+    remaining = max(0, cycle_total - usage) if cycle_total else 0
+    used_percent = min(100.0, usage * 100.0 / cycle_total) if cycle_total else 0.0
+    start = monthly_cycle_start(user, now_dt)
+    end = monthly_cycle_end(user, now_dt)
+    days_left = max(0, math.ceil((end - now_dt).total_seconds() / 86400))
+    rule_count = int(connection.execute("SELECT COUNT(*) FROM forward_rules WHERE owner_id = ?", (int(user["id"]),)).fetchone()[0])
+    max_rules = int(user["max_rules"] or 0)
+    expiry = None
+    try:
+        expiry = parse_utc(user["expires_at"]) if user["expires_at"] else None
+    except Exception:
+        expiry = None
+    future_cycles = 0
+    future_quota = 0
+    if expiry and expiry > end and base_quota:
+        cursor = end
+        while future_cycles < 1200:
+            next_end = monthly_cycle_end(user, cursor + timedelta(seconds=1))
+            if next_end > expiry:
+                break
+            future_cycles += 1
+            future_quota += base_quota
+            cursor = next_end
+    current_ids = {int(p["id"]) for p in packages}
+    other_pkg_remaining = 0
+    other_packages: list[dict[str, Any]] = []
+    for prow in connection.execute("SELECT * FROM traffic_packages WHERE owner_id = ?", (int(user["id"]),)).fetchall():
+        if int(prow["id"]) in current_ids:
+            continue
+        try:
+            pexp = parse_utc(prow["expires_at"]) if prow["expires_at"] else None
+        except Exception:
+            pexp = None
+        if pexp is not None and pexp <= now_dt:
+            continue
+        other_pkg_remaining += int(prow["bytes"])
+        other_packages.append({"id": int(prow["id"]), "label": human_bytes(int(prow["bytes"])), "bytes": int(prow["bytes"]), "expires_at": prow["expires_at"], "note": prow["note"], "created_at": prow["created_at"]})
+    cur_pkg_remaining = 0
+    for pkg_item in packages:
+        try:
+            cur_pkg_remaining += max(0, int(pkg_item["bytes"]) - int(pkg_item["used"]))
+        except Exception:
+            pass
+    total_pkg_remaining = cur_pkg_remaining + other_pkg_remaining
+    available_total = remaining + future_quota + other_pkg_remaining
+    _life = connection.execute("SELECT COALESCE(SUM(inbound_bytes + outbound_bytes), 0) AS s FROM rule_totals WHERE owner_id = ?", (int(user["id"]),)).fetchone()
+    lifetime_used = int(_life["s"] or 0)
+    return {
+        "available_bytes": available_total,
+        "available_label": f"{available_total / 1073741824:.2f} GB",
+        "lifetime_bytes": lifetime_used,
+        "lifetime_label": f"{lifetime_used / 1073741824:.2f} GB",
+        "available_future_cycles": future_cycles,
+        "available_future_label": f"{future_quota / 1073741824:.2f} GB",
+        "available_pkg_label": f"{total_pkg_remaining / 1073741824:.2f} GB",
+        "remaining_bytes": remaining,
+        "remaining_label": human_bytes(remaining),
+        "used_bytes": usage,
+        "used_label": human_bytes(usage),
+        "used_percent": round(used_percent, 1),
+        "used_percent_text": f"{used_percent:.0f}",
+        "cycle_total_bytes": cycle_total,
+        "cycle_total_label": human_bytes(cycle_total),
+        "base_quota_bytes": base_quota,
+        "base_quota_label": human_bytes(base_quota) if base_quota else "不限",
+        "bonus_bytes": bonus,
+        "bonus_label": human_bytes(bonus),
+        "package_count": len(packages),
+        "packages": packages,
+        "other_packages": other_packages,
+        "cycle_start_label": start.astimezone(PANEL_TIMEZONE).strftime("%Y/%m/%d %H:%M"),
+        "cycle_end_label": end.astimezone(PANEL_TIMEZONE).strftime("%Y/%m/%d %H:%M"),
+        "user_expires_label": format_expiry(user["expires_at"]),
+        "days_left": days_left,
+        "rule_count": rule_count,
+        "max_rules": max_rules,
+        "rule_left": max(0, max_rules - rule_count) if max_rules else 0,
+        "rule_percent": round(min(100.0, rule_count * 100.0 / max_rules), 1) if max_rules else 0,
+    }
 
 
 def desired_pause_reason(
@@ -2301,81 +2398,10 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
     def overview() -> str:
         user = current_user()
         connection = get_db()
-        usage = monthly_usage(connection, user)
-        bonus, packages = package_breakdown(connection, user, usage)
-        base_quota = int(user["monthly_quota_bytes"] or 0)
-        cycle_total = base_quota + bonus if base_quota else bonus
-        remaining = max(0, cycle_total - usage) if cycle_total else 0
-        used_percent = min(100.0, usage * 100.0 / cycle_total) if cycle_total else 0.0
-        start = monthly_cycle_start(user)
-        end = monthly_cycle_end(user)
-        days_left = max(0, math.ceil((end - datetime.now(timezone.utc)).total_seconds() / 86400))
-        rule_count = int(connection.execute("SELECT COUNT(*) FROM forward_rules WHERE owner_id = ?", (user["id"],)).fetchone()[0])
-        max_rules = int(user["max_rules"] or 0)
-        expiry = None
-        try:
-            expiry = parse_utc(user["expires_at"]) if user["expires_at"] else None
-        except Exception:
-            expiry = None
-        now_dt = datetime.now(timezone.utc)
-        future_cycles = 0
-        future_quota = 0
-        if expiry and expiry > end and base_quota:
-            cursor = end
-            while future_cycles < 1200:
-                next_end = monthly_cycle_end(user, cursor + timedelta(seconds=1))
-                if next_end > expiry:
-                    break
-                future_cycles += 1
-                future_quota += base_quota
-                cursor = next_end
-        current_ids = {int(p["id"]) for p in packages}
-        other_pkg_remaining = 0
-        other_packages = []
-        for prow in connection.execute("SELECT * FROM traffic_packages WHERE owner_id = ?", (user["id"],)).fetchall():
-            if int(prow["id"]) in current_ids:
-                continue
-            try:
-                pexp = parse_utc(prow["expires_at"]) if prow["expires_at"] else None
-            except Exception:
-                pexp = None
-            if pexp is not None and pexp <= now_dt:
-                continue
-            other_pkg_remaining += int(prow["bytes"])
-            other_packages.append({"id": int(prow["id"]), "label": human_bytes(int(prow["bytes"])), "bytes": int(prow["bytes"]), "expires_at": prow["expires_at"], "note": prow["note"], "created_at": prow["created_at"]})
-        cur_pkg_remaining = 0
-        for pkg_item in packages:
-            try:
-                cur_pkg_remaining += max(0, int(pkg_item["bytes"]) - int(pkg_item["used"]))
-            except Exception:
-                pass
-        total_pkg_remaining = cur_pkg_remaining + other_pkg_remaining
-        available_total = remaining + future_quota + other_pkg_remaining
-        _life = connection.execute("SELECT COALESCE(SUM(inbound_bytes + outbound_bytes), 0) AS s FROM rule_totals WHERE owner_id = ?", (user["id"],)).fetchone()
-        lifetime_used = int(_life["s"] or 0)
-        ov = {
-            "available_label": f"{available_total / 1073741824:.2f} GB",
-            "lifetime_label": f"{lifetime_used / 1073741824:.2f} GB",
-            "available_future_cycles": future_cycles,
-            "available_future_label": f"{future_quota / 1073741824:.2f} GB",
-            "available_pkg_label": f"{total_pkg_remaining / 1073741824:.2f} GB",
-            "remaining_label": human_bytes(remaining),
-            "used_label": human_bytes(usage),
-            "used_percent": round(used_percent, 1),
-            "used_percent_text": f"{used_percent:.0f}",
-            "cycle_total_label": human_bytes(cycle_total),
-            "base_quota_label": human_bytes(base_quota) if base_quota else "不限",
-            "bonus_bytes": bonus,
-            "bonus_label": human_bytes(bonus),
-            "package_count": len(packages),
-            "cycle_start_label": start.astimezone(PANEL_TIMEZONE).strftime("%Y/%m/%d %H:%M"),
-            "cycle_end_label": end.astimezone(PANEL_TIMEZONE).strftime("%Y/%m/%d %H:%M"),
-            "user_expires_label": format_expiry(user["expires_at"]),
-            "days_left": days_left,
-            "rule_count": rule_count,
-            "rule_left": max(0, max_rules - rule_count) if max_rules else 0,
-            "rule_percent": round(min(100.0, rule_count * 100.0 / max_rules), 1) if max_rules else 0,
-        }
+        snap = user_overview_snapshot(connection, user)
+        packages = snap["packages"]
+        other_packages = snap["other_packages"]
+        ov = snap
         try:
             status = NftManager(app.config["FORWARD_CONFIG"], app.config["MAIN_CONFIG"], app.config["SYSCTL_CONFIG"]).status()
         except Exception as exc:
@@ -2622,7 +2648,9 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         for _prow in connection.execute("SELECT id, port_min, port_max FROM nodes ORDER BY id").fetchall():
             _pmn, _pmx = int(_prow["port_min"] or 0), int(_prow["port_max"] or 0)
             port_ranges[int(_prow["id"])] = ("%d–%d" % (_pmn, _pmx)) if (_pmn and _pmx) else "不限"
-        return render_template("nodes.html", **page_context(nodes=nodes, local_node=local_node, port_ranges=port_ranges))
+        _cu = current_user()
+        rule_limit = int(_cu["max_rules"] or 0) if _cu is not None else 0
+        return render_template("nodes.html", **page_context(nodes=nodes, local_node=local_node, port_ranges=port_ranges, rule_limit=rule_limit))
 
     @app.get("/packages")
     @login_required
@@ -2845,7 +2873,20 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
 
     @app.get("/agent/uninstall.sh")
     def agent_uninstall_script() -> Any:
-        script = "#!/usr/bin/env bash\nset -e\nsystemctl disable --now mochi-agent 2>/dev/null || true\nrm -f /etc/systemd/system/mochi-agent.service /usr/local/sbin/mochi-agent.py\nrm -rf /etc/mochi-agent\nsystemctl daemon-reload\nnft delete table ip port_forward 2>/dev/null || true\necho 'mochi-agent removed'\n"
+        script = (
+            "#!/usr/bin/env bash\n"
+            "set -e\n"
+            "systemctl disable --now mochi-agent 2>/dev/null || true\n"
+            "rm -f /etc/systemd/system/mochi-agent.service /usr/local/sbin/mochi-agent.py\n"
+            "rm -rf /etc/mochi-agent\n"
+            "rm -f /etc/nftables.d/port-forward.conf\n"
+            "rmdir /etc/nftables.d 2>/dev/null || true\n"
+            "rm -f /tmp/mochi-agent.sh /tmp/mochi-agent-install.log\n"
+            "systemctl daemon-reload 2>/dev/null || true\n"
+            "systemctl reset-failed mochi-agent 2>/dev/null || true\n"
+            "nft delete table ip port_forward 2>/dev/null || true\n"
+            "echo 'mochi-agent removed (service, script, config, nft table, temp files cleaned)'\n"
+        )
         response = app.response_class(script, mimetype="text/x-shellscript")
         response.headers["Cache-Control"] = "no-store"
         return response
@@ -4072,6 +4113,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
             "FROM traffic_buckets WHERE bucket_at>=? AND bucket_at<?" + previous_owner_filter,
             previous_params,
         ).fetchone()
+        _snap = user_overview_snapshot(connection, user)
         return jsonify({"rules": rows, "totals": {
             "inbound_bps": sum(float(row["inbound_bps"]) for row in rows),
             "outbound_bps": sum(float(row["outbound_bps"]) for row in rows),
@@ -4094,9 +4136,18 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
             "monthly_bytes": monthly_bytes,
             "monthly_quota_bytes": monthly_quota,
             "monthly_bonus_bytes": monthly_bonus,
-            "monthly_packages": monthly_packages,
+            "monthly_packages": _snap["packages"],
             "expires_at": format_expiry(user["expires_at"]),
             "monthly_reset": format_reset_schedule(int(user["monthly_reset_day"]), int(user["monthly_reset_minute"])),
+            "available_bytes": _snap["available_bytes"], "available_label": _snap["available_label"],
+            "lifetime_bytes": _snap["lifetime_bytes"], "lifetime_label": _snap["lifetime_label"],
+            "remaining_bytes": _snap["remaining_bytes"], "remaining_label": _snap["remaining_label"],
+            "cycle_total_bytes": _snap["cycle_total_bytes"], "cycle_total_label": _snap["cycle_total_label"],
+            "used_percent": _snap["used_percent"], "used_percent_text": _snap["used_percent_text"],
+            "package_count": _snap["package_count"], "max_rules": _snap["max_rules"],
+            "rule_left": _snap["rule_left"], "rule_percent": _snap["rule_percent"],
+            "ov_rule_count": _snap["rule_count"], "user_expires_label": _snap["user_expires_label"],
+            "days_left": _snap["days_left"], "monthly_packages": _snap["packages"], "other_packages": _snap["other_packages"],
         }, "sampled_at": now()})
 
     @app.get("/admin/analytics/<kind>")

@@ -1,6 +1,6 @@
 # Mochi Forward Panel
 
-> 基于 nftables 的端口转发管理面板（**v2.0.23**）—— 多节点 Agent、WebSocket 长连接、实时流量/连接/延迟监控、全站管理与审计、一键安装菜单。
+> 基于 nftables 的端口转发管理面板（**v2.0.24**）—— 多节点 Agent、WebSocket 长连接、实时流量/连接/延迟监控、全站管理与审计、一键安装菜单。
 
 ## 一键安装（GitHub，交互式菜单）
 
@@ -27,7 +27,7 @@
 |---|---|
 | **1) 安装 / 更新面板** | 拉取 GitHub 最新 Release（校验 SHA-256 摘要），安装系统依赖、Python venv、systemd 服务（mochi-forward-panel 面板 + mochi-forward-ws WebSocket 桥）与 nftables 配置；全新安装会依次询问访问方式（1=域名+HTTPS / 2=IP+端口 HTTP）、域名/邮箱或端口、管理员用户名与密码（输入两次，不回显）；已安装则保留数据库、密钥与配置，仅更新程序（升级） |
 | **2) 切换访问方式** | 在「域名 + Caddy 自动 HTTPS」与「IP + 端口 HTTP」之间切换，保留数据库与账号；HTTPS 模式自动配置 Caddy 并放行 80/443，HTTP 模式自动放行所选端口 |
-| **3) 卸载面板** | 停止并移除两个 systemd 服务、Caddy 站点、环境文件（自动备份到 /root/）；默认保留数据库与头像（--purge 才删除），并删除 nftables 转发表（--keep-rules 可保留） |
+| **3) 卸载面板** | 停止并移除两个 systemd 服务、Caddy 站点与日志、nftables 转发表及持久化配置、环境文件、程序目录；--purge 同时删除数据库、头像与安装备份（面板管理页给出的「面板卸载命令」即带 --uninstall --yes --purge，执行后无残留） |
 | **4) 查看运行状态与日志** | 显示面板/WS 桥/Caddy/nftables 状态、当前访问方式、数据目录与最近日志 |
 | **5) 退出** | 离开菜单 |
 
@@ -58,11 +58,20 @@
 3. Agent 连接 wss://面板/agent/ws（Authorization: Bearer <token>）并立即发送 heartbeat，面板数秒内显示节点在线；接入面板在节点上线后自动隐藏安装命令
 4. 后续规则的新建/编辑/启停/删除只写数据库，经 WebSocket 0.5 秒内下发节点，Agent 用 nft -c -f 校验后单事务原子应用
 
+### 一键卸载命令（节点管理 → 一键安装Agent 板块）
+
+- **① 面板卸载命令**（在面板机 root 执行）：
+      curl -fsSL https://raw.githubusercontent.com/CinnieMochi/Mochi-Forward-Panel/main/install.sh -o /tmp/nfp-install.sh && sudo bash /tmp/nfp-install.sh --uninstall --yes --purge
+  停止并删除 mochi-forward-panel / mochi-forward-ws 服务与单元、Caddy 站点配置与日志、nftables 转发表与 /etc/nftables.d/port-forward.conf、/etc/sysctl.d/99-nft-forward.conf、环境文件、/opt/mochi-forward-panel、/var/lib/mochi-forward-panel 及安装过程中产生的备份文件
+- **② 节点 Agent 卸载命令**（在节点机 root 执行，自包含、不依赖面板在线）：
+      sudo bash -c 'systemctl disable --now mochi-agent 2>/dev/null || true; rm -f /etc/systemd/system/mochi-agent.service /usr/local/sbin/mochi-agent.py /etc/nftables.d/port-forward.conf /tmp/mochi-agent.sh; rm -rf /etc/mochi-agent; rmdir /etc/nftables.d 2>/dev/null || true; systemctl daemon-reload 2>/dev/null || true; systemctl reset-failed mochi-agent 2>/dev/null || true; nft delete table ip port_forward 2>/dev/null || true; echo mochi-agent-removed'
+  清除 mochi-agent.service、/usr/local/sbin/mochi-agent.py、/etc/mochi-agent/、/etc/nftables.d/port-forward.conf、nft 表 ip port_forward 与 /tmp/mochi-agent.sh（/agent/uninstall.sh 接口同步更新为相同清理逻辑）
+
 ### 节点 Agent 版本规则
 
 - Agent 版本从 **agent-v1.0.1** 开始（top 进程名 mochi-agent；ps aux 完整命令行仍为 /usr/bin/python3 /usr/local/sbin/mochi-agent.py）
 - **只有更新内容涉及 Agent 脚本时才递增 Agent 版本**；仅面板/界面/统计逻辑改动不改 Agent 版本
-- 面板版本独立维护（当前 **v2.0.23**）
+- 面板版本独立维护（当前 **v2.0.24**）
 
 ## 架构
 
@@ -152,6 +161,7 @@
 
 ## 版本记录
 
+- **v2.0.24**：概览页「可用流量合计 / 当前周期剩余 / 已叠加流量包 / 累计已用」、周期环百分比与本期剩余/总额、规则用量（条数/进度/还可创建）改为每秒随 /api/overview 实时刷新；可用节点「端口限制」改为「规则限制」显示当前用户策略中的最多规则数；「我的流量包」与概览流量包卡片实时刷新已用/剩余/状态；节点管理「一键安装Agent」板块新增两条一键卸载命令（① 面板卸载：--uninstall --yes --purge 清理服务/Caddy/nft/环境文件/数据/备份；② 节点 Agent 卸载：自包含内联命令，不依赖面板，清除服务/程序/配置/nft 表/临时文件）；/agent/uninstall.sh 同步增强清理 /etc/nftables.d/port-forward.conf 等残留
 - **v2.0.23**：全面修复实时数据残留/过期显示——删除规则立即清理 node_rule_stats / node_rule_daily；规则暂停时清零实时连接/速率/延迟并退出统计；节点离线（心跳超过 30 秒）或规则统计过期（超过 10 秒未上报）时，所有实时字段（连接数、上下行速率、延迟、CPU/内存/硬盘/负载/网卡/在线时长）不再显示上次旧值，统一显示为 0 或「—」；覆盖可用节点、节点管理（卡片与详情弹窗）、转发规则（个人/全站）、实时连接（个人/全站）、全站概览与用户连接数；累计用量、永久节点累计、今日/本期流量等历史计费数据不受影响
 - **v2.0.22**：登录页适配深色主题（修复退出/回到登录页时闪白变色）；登录新增「记住我」——不勾选为浏览器会话 Cookie，勾选保持 7 天；节点管理「节点详情」磁盘/在线时长/Agent 版本/网卡接收/发送/主机名/上报地址/状态与最近心跳每秒实时刷新并修复 Agent 版本不显示；Agent 版本更名为 agent-v1.0.1（仅 Agent 改动才递增）；重做 GitHub 一键安装为完全交互式菜单（安装/更新、切换访问方式、卸载、查看状态、退出），补齐 mochi-forward-ws 服务与 websockets 依赖，重写 README
 - **v2.0.21**：可用节点页改为全站数据（唯一非管理页显示全站）；新增 node_traffic_totals 永久分方向节点累计表，可用节点/节点管理上下行累计分开显示并每秒实时刷新

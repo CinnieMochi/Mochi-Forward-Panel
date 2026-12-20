@@ -1288,3 +1288,14 @@ html[data-theme="dark"] .login-light-shell .login-footnote{color:#7f8da5}
 html[data-theme="dark"] .login-light-shell .login-form-wrap label.login-remember{color:#c9d3e3}
 html[data-theme="dark"] .login-light-shell .login-form-wrap label.login-remember span{color:#c9d3e3}
 html[data-theme="dark"] .login-light-shell .login-form-wrap label.login-remember input[type="checkbox"]{border-color:rgba(151,173,210,.35);background:#0f1520}
+
+/* ===== v2.0.24: one-click uninstall command block in node access panel ===== */
+.uninstall-block{margin-top:16px;padding-top:14px;border-top:1px dashed #e3e8f0}
+.uninstall-title{font-size:13px;font-weight:700;color:#1f2d3d;margin-bottom:10px}
+.uninstall-row{display:flex;align-items:center;gap:10px;margin-top:8px;flex-wrap:wrap}
+.uninstall-label{flex:0 0 100%;font-size:12px;line-height:1.55;color:#7b8798}
+.uninstall-row .cmd-box{flex:1 1 320px;min-width:0;white-space:normal;word-break:break-all;line-height:1.6}
+.uninstall-row .cmd-copy{flex:0 0 auto}
+html[data-theme="dark"] .uninstall-block{border-top-color:#21262d}
+html[data-theme="dark"] .uninstall-title{color:#e6edf3}
+html[data-theme="dark"] .uninstall-label{color:#9aa4b2}

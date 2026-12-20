@@ -373,27 +373,47 @@ do_uninstall() {
         read -r -p "$(t uninstall_confirm)" answer
         [[ "$answer" == "yes" ]] || { warn "$(t uninstall_cancelled)"; return 1; }
     fi
+    local mode port env_backup ts caddy_backup nft_backup
+    mode="$(existing_access_mode)"
+    port="$(env_value PANEL_BIND | sed -n 's/.*:\([0-9]*\)$/\1/p')"
+    ts="$(date +%Y%m%d-%H%M%S)"
     systemctl stop "$APP_NAME" "$WS_SERVICE_NAME" >/dev/null 2>&1 || true
     systemctl disable "$APP_NAME" "$WS_SERVICE_NAME" >/dev/null 2>&1 || true
     log "$(t uninstall_stopped)"
 
     rm -f "$SERVICE_FILE" "$WS_SERVICE_FILE"
     rm -f /usr/local/sbin/nfpctl
-    systemctl daemon-reload || true
+    systemctl daemon-reload 2>/dev/null || true
+    systemctl reset-failed "$APP_NAME" "$WS_SERVICE_NAME" 2>/dev/null || true
     log "$(t uninstall_service)"
 
     if [[ -f "$CADDY_SNIPPET" ]]; then
         rm -f "$CADDY_SNIPPET"
+        if [[ -f "$CADDY_MAIN" ]]; then
+            caddy_backup="$CADDY_MAIN.uninstall-backup-$ts"
+            cp -a "$CADDY_MAIN" "$caddy_backup"
+            if ! ls /etc/caddy/conf.d/*.caddy >/dev/null 2>&1; then
+                grep -v '^import /etc/caddy/conf.d/\*\.caddy$' "$CADDY_MAIN" > "$CADDY_MAIN.tmp" && mv "$CADDY_MAIN.tmp" "$CADDY_MAIN" || true
+            fi
+            if command -v caddy >/dev/null 2>&1; then
+                if id caddy >/dev/null 2>&1; then
+                    caddy_ok=0; runuser -u caddy -- caddy validate --config "$CADDY_MAIN" >/dev/null 2>&1 && caddy_ok=1 || true
+                else
+                    caddy_ok=0; caddy validate --config "$CADDY_MAIN" >/dev/null 2>&1 && caddy_ok=1 || true
+                fi
+                if [[ "$caddy_ok" == "1" ]]; then rm -f "$caddy_backup"; else mv "$caddy_backup" "$CADDY_MAIN"; fi
+            else
+                rm -f "$caddy_backup"
+            fi
+        fi
+        rm -f /var/log/caddy/$APP_NAME-access.log* 2>/dev/null || true
         if command -v caddy >/dev/null 2>&1 && systemctl is-active --quiet caddy 2>/dev/null; then
             systemctl reload caddy >/dev/null 2>&1 || true
         fi
         log "$(t uninstall_caddy)"
     fi
 
-    local mode port
-    mode="$(existing_access_mode)"
-    port="$(env_value PANEL_BIND | sed -n 's/.*:\([0-9]*\)$/\1/p')"
-    if [[ "$mode" == "http" && -n "${port:-}" ]]; then
+    if [[ "$mode" == "http" && -n "$port" ]]; then
         firewall_close_port "$port"
     fi
 
@@ -406,17 +426,43 @@ do_uninstall() {
         fi
     fi
 
+    # Remove the panel's nftables snippet and (when no other snippets remain) the include line.
+    rm -f /etc/nftables.d/port-forward.conf 2>/dev/null || true
+    if [[ -f /etc/nftables.conf ]] && ! ls /etc/nftables.d/*.conf >/dev/null 2>&1; then
+        nft_backup="/etc/nftables.conf.uninstall-backup-$ts"
+        cp -a /etc/nftables.conf "$nft_backup" 2>/dev/null || true
+        grep -v '^include "/etc/nftables.d/\*\.conf"$' /etc/nftables.conf > /etc/nftables.conf.tmp && mv /etc/nftables.conf.tmp /etc/nftables.conf || true
+        if command -v nft >/dev/null 2>&1 && ! nft -c -f /etc/nftables.conf >/dev/null 2>&1; then
+            [[ -f "$nft_backup" ]] && mv "$nft_backup" /etc/nftables.conf || true
+        else
+            rm -f "$nft_backup" 2>/dev/null || true
+        fi
+    fi
+    rmdir /etc/nftables.d 2>/dev/null || true
+    rm -f /etc/sysctl.d/99-nft-forward.conf 2>/dev/null || true
+    rm -rf /var/log/caddy/$APP_NAME* 2>/dev/null || true
+
     if [[ -f "$ENV_FILE" ]]; then
-        local env_backup="/root/$APP_NAME.env.uninstalled-$(date +%Y%m%d-%H%M%S)"
-        cp -a "$ENV_FILE" "$env_backup"
-        rm -f "$ENV_FILE"
-        log "$(t uninstall_env "$env_backup")"
+        if [[ $PURGE_DATA -eq 1 ]]; then
+            rm -f "$ENV_FILE"
+            log "removed $ENV_FILE (--purge, no backup kept)"
+        else
+            env_backup="/root/$APP_NAME.env.uninstalled-$ts"
+            cp -a "$ENV_FILE" "$env_backup"
+            rm -f "$ENV_FILE"
+            log "$(t uninstall_env "$env_backup")"
+        fi
     fi
 
     rm -rf "$INSTALL_DIR" 2>/dev/null || true
     rm -rf "$INSTALL_DIR".backup-* 2>/dev/null || true
+    rm -f /tmp/nfp-install.sh 2>/dev/null || true
     if [[ $PURGE_DATA -eq 1 ]]; then
         rm -rf "$DATA_DIR"
+        rm -f /root/mochi-forward-panel.env.backup-* /root/mochi-forward-panel.env.uninstalled-* 2>/dev/null || true
+        rm -f /etc/mochi-forward-panel.env.backup-* /etc/nftables.conf.backup-2* /etc/nftables.conf.uninstall-backup-* 2>/dev/null || true
+        rm -f /etc/caddy/Caddyfile.backup-2* /etc/caddy/Caddyfile.uninstall-backup-* 2>/dev/null || true
+        rm -rf /opt/mochi-forward-panel.backup-* 2>/dev/null || true
         log "$(t uninstall_data_removed "$DATA_DIR")"
     else
         log "$(t uninstall_data_kept "$DATA_DIR")"

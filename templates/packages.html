@@ -3,9 +3,8 @@
 {% block title %}我的流量包 · Mochi Forward{% endblock %}{% block page_name %}我的流量包{% endblock %}
 {% block content %}
 {% call phead('packages', '我的流量包', '当前周期可用的叠加流量包与历史记录') %}<a class="button secondary" href="{{ url_for('overview') }}">返回概览</a>{% endcall %}
-
-{% if items %}
-<section class="pkg-grid mb16">
+<div data-overview-url="{{ url_for('overview_api') }}">
+<section class="pkg-grid mb16" data-metric="pkg-grid"{% if not items %} hidden{% endif %}>
   {% for p in items %}
   <div class="pkg-card">
     <span class="pkg-tag">{{ p.label }}</span>
@@ -17,9 +16,8 @@
   </div>
   {% endfor %}
 </section>
-{% else %}
-<section class="panel mb16"><div class="empty-state"><b>本周期暂无叠加流量包</b><p>基础配额可单独使用；管理员或兑换后可在此查看叠加包。</p></div></section>
-{% endif %}
+<section class="panel mb16" data-metric="pkg-empty"{% if items %} hidden{% endif %}><div class="empty-state"><b>本周期暂无叠加流量包</b><p>基础配额可单独使用；管理员或兑换后可在此查看叠加包。</p></div></section>
+</div>
 
 <section class="panel rules-panel">
   <div class="panel-heading"><div><h2>全部流量包记录</h2><p>共 {{ history|length }} 条</p></div></div>

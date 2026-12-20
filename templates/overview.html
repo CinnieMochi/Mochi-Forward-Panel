@@ -15,9 +15,9 @@
   </section>
 
   <div class="stat-row">
-    <div class="stat-card"><span class="stat-ico ico-green"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linejoin="round"><path d="M27 4L10 27h11l-2 17 18-24H27z"/></svg></span><div><span class="stat-label">可用流量合计</span><strong class="stat-value">{{ ov.available_label }}</strong><small>剩余配额 + 流量包</small></div></div>
-    <div class="stat-card"><span class="stat-ico ico-blue"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linejoin="round"><path d="M24 5c6 8 12 13 12 21a12 12 0 0 1-24 0c0-5 3-9 7-13 2 4 5 4 5-8z"/></svg></span><div><span class="stat-label">当前周期剩余</span><strong class="stat-value">{{ ov.remaining_label }}</strong><small>本期剩余流量</small></div></div>
-    <a class="stat-card" href="{{ url_for('packages_page') }}"><span class="stat-ico ico-purple"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"><circle cx="24" cy="24" r="18"/><path d="M24 14v10l7 4"/></svg></span><div><span class="stat-label">已叠加流量包</span><strong class="stat-value">{{ ov.package_count }} 个</strong><small>点击查看我的流量包 →</small></div></a>
+    <div class="stat-card"><span class="stat-ico ico-green"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linejoin="round"><path d="M27 4L10 27h11l-2 17 18-24H27z"/></svg></span><div><span class="stat-label">可用流量合计</span><strong class="stat-value" data-metric="available">{{ ov.available_label }}</strong><small>剩余配额 + 流量包</small></div></div>
+    <div class="stat-card"><span class="stat-ico ico-blue"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linejoin="round"><path d="M24 5c6 8 12 13 12 21a12 12 0 0 1-24 0c0-5 3-9 7-13 2 4 5 4 5-8z"/></svg></span><div><span class="stat-label">当前周期剩余</span><strong class="stat-value" data-metric="remaining">{{ ov.remaining_label }}</strong><small>本期剩余流量</small></div></div>
+    <a class="stat-card" href="{{ url_for('packages_page') }}"><span class="stat-ico ico-purple"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"><circle cx="24" cy="24" r="18"/><path d="M24 14v10l7 4"/></svg></span><div><span class="stat-label">已叠加流量包</span><strong class="stat-value" data-metric="package-count">{{ ov.package_count }} 个</strong><small>点击查看我的流量包 →</small></div></a>
     <div class="stat-card"><span class="stat-ico ico-orange"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"><path d="M10 38V28M20 38V18M30 38V12M40 38V6"/></svg></span><div><span class="stat-label">累计已用</span><strong class="stat-value" data-metric="total-used">{{ ov.lifetime_label }}</strong><small>全部周期累计</small></div></div>
   </div>
 
@@ -25,15 +25,15 @@
     <section class="card ov-cycle">
       <div class="panel-heading"><div class="ph-title"><svg class="panel-ico" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M24 5c7 8 13 13 13 21a13 13 0 0 1-26 0c0-6 4-10 8-14 1 5 3 5 5-7z"/></svg><h2>当前周期</h2></div><a class="link-more" href="{{ url_for('packages_page') }}">全部流量包 ›</a></div>
       <div class="cycle-main">
-        <div class="ring-wrap"><svg class="ring-svg" viewBox="0 0 42 42" aria-hidden="true"><circle class="ring-track" cx="21" cy="21" r="18" pathLength="100"/><circle class="ring-val" cx="21" cy="21" r="18" pathLength="100" stroke-dasharray="{{ ov.used_percent }} 100"/></svg><div class="ring-copy"><span>{{ ov.used_percent_text }}%</span><small>已使用</small></div></div>
+        <div class="ring-wrap"><svg class="ring-svg" viewBox="0 0 42 42" aria-hidden="true"><circle class="ring-track" cx="21" cy="21" r="18" pathLength="100"/><circle class="ring-val" data-metric="used-ring" cx="21" cy="21" r="18" pathLength="100" stroke-dasharray="{{ ov.used_percent }} 100"/></svg><div class="ring-copy"><span data-metric="used-percent">{{ ov.used_percent_text }}%</span><small>已使用</small></div></div>
         <div class="cycle-info">
           <div class="cycle-title"><strong>本期额度</strong><span class="tag-green">使用中</span></div>
-          <div class="cycle-big"><strong>{{ ov.remaining_label }}</strong><span>剩余 / 共 {{ ov.cycle_total_label }}</span></div>
+          <div class="cycle-big"><strong data-metric="remaining">{{ ov.remaining_label }}</strong><span>剩余 / 共 <span data-metric="cycle-total">{{ ov.cycle_total_label }}</span></span></div>
           <div class="cycle-kv-grid">
             <div><span><svg class="kv-ico" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><circle cx="24" cy="24" r="18"/><path d="M24 13v11l8 5"/></svg>到期时间</span><b>{{ ov.cycle_end_label }}{% if ov.days_left is not none %} <span class="{{ 'tag-blue' if ov.days_left >= 15 else ('tag-yellow' if ov.days_left >= 7 else 'tag-red') }}">剩 {{ ov.days_left }} 天</span>{% endif %}</b></div>
             <div><span><svg class="kv-ico" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M27 4L10 27h11l-2 17 18-24H27z"/></svg>限速</span><b>{% if user.default_inbound_mbps %}{{ user.default_inbound_mbps }} Mbps{% else %}不限{% endif %}</b></div>
             <div><span><svg class="kv-ico" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 28a7 7 0 0 0 10 0l7-7a7 7 0 0 0-10-10l-2 2"/><path d="M28 20a7 7 0 0 0-10 0l-7 7a7 7 0 0 0 10 10l2-2"/></svg>连接数</span><b>{% if user.max_connections %}{{ user.max_connections }} 连接{% else %}不限{% endif %}</b></div>
-            <div><span><svg class="kv-ico" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M10 14h28M10 24h28M10 34h18"/></svg>可建规则条数</span><b>{{ ov.rule_left }} 条</b></div>
+            <div><span><svg class="kv-ico" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M10 14h28M10 24h28M10 34h18"/></svg>可建规则条数</span><b><span data-metric="rule-left-kv">{{ ov.rule_left }}</span> 条</b></div>
           </div>
         </div>
       </div>
@@ -42,17 +42,16 @@
     <section class="card ov-rulequota">
       <div class="panel-heading"><div class="ph-title"><svg class="panel-ico" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 17h34M33 9l8 8-8 8M42 31H8M15 23l-8 8 8 8"/></svg><h2>规则用量</h2></div><span class="link-more">›</span></div><a class="rq-link" href="{{ url_for('rules_page') }}" aria-label="查看转发规则"></a>
       <div class="rq-body">
-        <div class="rq-num"><strong>{{ ov.rule_count }}</strong><span>/ {{ user.max_rules if user.max_rules else '不限' }} 条</span></div>
-        <progress class="bar" max="100" value="{{ ov.rule_percent }}"></progress>
-        <p>{% if user.max_rules and ov.rule_count >= user.max_rules %}已达到规则上限{% else %}还可创建 {{ ov.rule_left }} 条转发规则{% endif %}</p>
+        <div class="rq-num"><strong data-metric="rule-count">{{ ov.rule_count }}</strong><span>/ <span data-metric="rule-max">{{ user.max_rules if user.max_rules else '不限' }}</span> 条</span></div>
+        <progress class="bar" data-metric="rule-progress" max="100" value="{{ ov.rule_percent }}"></progress>
+        <p data-metric="rule-left-text">{% if user.max_rules and ov.rule_count >= user.max_rules %}已达到规则上限{% else %}还可创建 {{ ov.rule_left }} 条转发规则{% endif %}</p>
       </div>
     </section>
   </div>
 
   <section class="section">
     <div class="section__head"><h3>流量包</h3><span class="section__hint">当前周期内的叠加流量包</span></div>
-    {% if packages %}
-    <div class="qpack-grid">
+    <div class="qpack-grid" data-metric="ov-package-grid" data-packages-href="{{ url_for('packages_page') }}"{% if not packages %} hidden{% endif %}>
       {% for p in packages %}
       <a class="qpack" href="{{ url_for('packages_page') }}">
         <div class="qpack__top"><strong>{{ p.label }}</strong><span class="tag-green">{{ '已用完' if p.exhausted else '使用中' }}</span></div>
@@ -61,9 +60,7 @@
       </a>
       {% endfor %}
     </div>
-    {% elif not other_packages %}
-    <p class="muted-hint">本周期暂无叠加流量包，基础配额可单独使用。</p>
-    {% endif %}
+    <p class="muted-hint" data-metric="ov-package-empty"{% if packages or other_packages %} hidden{% endif %}>本周期暂无叠加流量包，基础配额可单独使用。</p>
     {% if other_packages %}
     <div class="qpack-grid" style="margin-top:12px">
       {% for op in other_packages %}
