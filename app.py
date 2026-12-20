@@ -73,7 +73,7 @@ _connection_cache: tuple[float, dict[str, object]] = (
 )
 _probe_cache: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
 
-PANEL_VERSION = "2.0.22"
+PANEL_VERSION = "2.0.23"
 UPDATE_REPO = os.environ.get("PANEL_UPDATE_REPO", "CinnieMochi/Mochi-Forward-Panel")
 UPDATE_ARCHIVE_NAME = "mochi-forward-panel.tar.gz"
 LATEST_RELEASE_TTL = 900.0
@@ -126,6 +126,36 @@ def local_day_utc_bounds(at: datetime | None = None) -> tuple[str, str]:
     start_utc = start_local.astimezone(timezone.utc).strftime(UTC_TIME_FORMAT)
     end_utc = (start_local + timedelta(days=1)).astimezone(timezone.utc).strftime(UTC_TIME_FORMAT)
     return start_utc, end_utc
+
+
+NODE_ONLINE_SECONDS = 30
+LIVE_STATS_SECONDS = 10
+
+
+def node_online(last_seen: Any, at: datetime | None = None) -> bool:
+    if not last_seen:
+        return False
+    try:
+        seen = parse_utc(str(last_seen))
+    except Exception:
+        return False
+    if seen is None:
+        return False
+    return ((at or datetime.now(timezone.utc)) - seen).total_seconds() < NODE_ONLINE_SECONDS
+
+
+def live_cutoff_strings(at: datetime | None = None) -> tuple[str, str]:
+    current = at or datetime.now(timezone.utc)
+    fresh = (current - timedelta(seconds=LIVE_STATS_SECONDS)).strftime(UTC_TIME_FORMAT)
+    online = (current - timedelta(seconds=NODE_ONLINE_SECONDS)).strftime(UTC_TIME_FORMAT)
+    return fresh, online
+
+
+NODE_LIVE_JOIN = (
+    "FROM node_rule_stats s JOIN forward_rules r ON r.node_id = s.node_id AND r.listen_port = s.listen_port "
+    "JOIN nodes nd ON nd.id = s.node_id "
+    "WHERE r.paused_reason = '' AND s.updated_at >= ? AND nd.last_seen >= ?"
+)
 
 
 def parse_utc(value: str | None) -> datetime | None:
@@ -1392,6 +1422,14 @@ def reconcile_rule_state(app: Flask, at: datetime | None = None, force_apply: bo
             retried_firewall = process_firewall_retries(connection, manager, previously_enabled)
             prune_traffic_buckets(connection)
             try:
+                connection.execute(
+                    "DELETE FROM node_rule_stats WHERE NOT EXISTS ("
+                    "SELECT 1 FROM forward_rules r WHERE r.node_id = node_rule_stats.node_id "
+                    "AND r.listen_port = node_rule_stats.listen_port)"
+                )
+            except Exception:
+                pass
+            try:
                 prune_expired_packages(connection)
             except Exception:
                 pass
@@ -2157,7 +2195,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
                 online = False
                 try:
                     if row["last_seen"]:
-                        online = (_now - parse_utc(str(row["last_seen"]))).total_seconds() < 90
+                        online = node_online(row["last_seen"], _now)
                 except Exception:
                     online = False
                 result[int(row["id"])] = {"name": str(row["name"]), "ip": ip, "multiplier": float(row["multiplier"] or 1), "state": "online" if online else "offline"}
@@ -2185,22 +2223,25 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
     def _stats_map(connection: sqlite3.Connection) -> dict[tuple[int, int], dict[str, Any]]:
         out: dict[tuple[int, int], dict[str, Any]] = {}
         try:
-            for row in connection.execute("SELECT node_id, listen_port, latency_ms, conn_tcp, conn_udp FROM node_rule_stats").fetchall():
+            _fresh_cut, _online_cut = live_cutoff_strings()
+            for row in connection.execute(
+                "SELECT s.node_id, s.listen_port, s.latency_ms, s.conn_tcp, s.conn_udp " + NODE_LIVE_JOIN,
+                (_fresh_cut, _online_cut),
+            ).fetchall():
                 out[(int(row["node_id"]), int(row["listen_port"]))] = {"latency": row["latency_ms"], "tcp": int(row["conn_tcp"] or 0), "udp": int(row["conn_udp"] or 0)}
         except Exception:
             pass
         return out
 
     def _conn_summary(connection: sqlite3.Connection, owner_id: int | None) -> tuple[int, int]:
-        sql = ("SELECT COALESCE(SUM(s.conn_tcp),0) AS tcp, COALESCE(SUM(s.conn_udp),0) AS udp FROM node_rule_stats s "
-               "JOIN forward_rules r ON r.listen_port = s.listen_port AND r.node_id = s.node_id")
-        if owner_id is None:
-            row = connection.execute(sql).fetchone()
-        else:
-            row = connection.execute(sql + " WHERE r.owner_id = ?", (owner_id,)).fetchone()
+        _fresh_cut, _online_cut = live_cutoff_strings()
+        sql = "SELECT COALESCE(SUM(s.conn_tcp),0) AS tcp, COALESCE(SUM(s.conn_udp),0) AS udp " + NODE_LIVE_JOIN
+        params: list[Any] = [_fresh_cut, _online_cut]
+        if owner_id is not None:
+            sql += " AND r.owner_id = ?"
+            params.append(owner_id)
+        row = connection.execute(sql, params).fetchone()
         return int(row["tcp"] or 0), int(row["udp"] or 0)
-
-
 
     def _node_view(row: sqlite3.Row) -> dict[str, Any]:
         try:
@@ -2210,13 +2251,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         if not isinstance(info, dict):
             info = {}
         last_seen = str(row["last_seen"] or "")
-        online = False
-        if last_seen:
-            try:
-                seen = datetime.strptime(last_seen, "%Y-%m-%d %H:%M:%S UTC").replace(tzinfo=timezone.utc)
-                online = (datetime.now(timezone.utc) - seen).total_seconds() < 90
-            except ValueError:
-                online = False
+        online = node_online(last_seen)
         state = "online" if online else ("offline" if last_seen else "pending")
         mem_pct = None
         mem_raw = str(info.get("mem", "") or "").strip()
@@ -2239,7 +2274,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
             "mem_pct": mem_pct,
             "display_ip": str((row["display_ip"] if "display_ip" in row.keys() else "") or row["address"] or ""),
             "multiplier": float(row["multiplier"] or 1) if "multiplier" in row.keys() else 1.0,
-            "metrics": (json.loads(row["metrics"] or "{}") if "metrics" in row.keys() else {}),
+            "metrics": (json.loads(row["metrics"] or "{}") if ("metrics" in row.keys() and online) else {}),
             "rate_limit_mbps": int(row["rate_limit_mbps"] or 0) if "rate_limit_mbps" in row.keys() else 0,
             "max_connections": int(row["max_connections"] or 0) if "max_connections" in row.keys() else 0,
             "last_seen_short": last_seen[:16] if last_seen else "",
@@ -2371,6 +2406,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         now_dt = datetime.now(timezone.utc)
         day = now_dt.astimezone(PANEL_TIMEZONE).strftime("%Y-%m-%d")
         _today_start, _today_end = local_day_utc_bounds(now_dt)
+        _fresh_cut, _online_cut = live_cutoff_strings(now_dt)
         users = connection.execute("SELECT * FROM users ORDER BY id").fetchall()
         nodes = connection.execute("SELECT * FROM nodes ORDER BY id").fetchall()
         node_rows = []
@@ -2379,7 +2415,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
             online = False
             try:
                 if n["last_seen"]:
-                    online = (now_dt - parse_utc(str(n["last_seen"]))).total_seconds() < 90
+                    online = node_online(n["last_seen"], now_dt)
             except Exception:
                 online = False
             if online:
@@ -2395,7 +2431,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
             uid = int(u["id"])
             rc = connection.execute("SELECT COUNT(*) FROM forward_rules WHERE owner_id = ?", (uid,)).fetchone()[0]
             tot = connection.execute("SELECT COALESCE(SUM(inbound_bytes + outbound_bytes),0) FROM rule_totals WHERE owner_id = ?", (uid,)).fetchone()[0]
-            conns = connection.execute("SELECT COALESCE(SUM(s.conn_tcp + s.conn_udp),0) FROM node_rule_stats s JOIN forward_rules r ON r.node_id = s.node_id AND r.listen_port = s.listen_port WHERE r.owner_id = ?", (uid,)).fetchone()[0]
+            conns = connection.execute("SELECT COALESCE(SUM(s.conn_tcp + s.conn_udp),0) " + NODE_LIVE_JOIN + " AND r.owner_id = ?", (_fresh_cut, _online_cut, uid)).fetchone()[0]
             tday = connection.execute("SELECT COALESCE(SUM(inbound_bytes + outbound_bytes),0) FROM traffic_buckets WHERE owner_id = ? AND bucket_at >= ? AND bucket_at < ?", (uid, _today_start, _today_end)).fetchone()[0]
             usage = monthly_usage(connection, u)
             quota = int(u["monthly_quota_bytes"] or 0)
@@ -2405,17 +2441,17 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         trend = [[str(r["h"])[-2:] + ":00", int(r["b"] or 0)] for r in trend_rows]
         share = [[r["username"], int(r["total_bytes"])] for r in user_rows]
         try:
-            _aux = connection.execute("SELECT COALESCE(SUM(in_bps),0), COALESCE(SUM(out_bps),0) FROM node_rule_stats").fetchone()
+            _aux = connection.execute("SELECT COALESCE(SUM(s.in_bps),0), COALESCE(SUM(s.out_bps),0) " + NODE_LIVE_JOIN, (_fresh_cut, _online_cut)).fetchone()
             _rx, _tx = float(_aux[0] or 0), float(_aux[1] or 0)
         except Exception:
             _rx = _tx = 0.0
         def _sum_since(hours):
             cutoff = (now_dt - timedelta(hours=hours)).strftime(UTC_TIME_FORMAT)
             return int(connection.execute("SELECT COALESCE(SUM(inbound_bytes + outbound_bytes),0) FROM traffic_buckets WHERE bucket_at >= ?", (cutoff,)).fetchone()[0])
-        _tc = connection.execute("SELECT COALESCE(SUM(conn_tcp),0), COALESCE(SUM(conn_udp),0) FROM node_rule_stats").fetchone()
+        _tc = connection.execute("SELECT COALESCE(SUM(s.conn_tcp),0), COALESCE(SUM(s.conn_udp),0) " + NODE_LIVE_JOIN, (_fresh_cut, _online_cut)).fetchone()
         extra = {"tcp": int(_tc[0] or 0), "udp": int(_tc[1] or 0), "rx": human_bytes(int(_rx)) + "/s", "tx": human_bytes(int(_tx)) + "/s",
                  "win24": human_bytes(_sum_since(24)), "win7d": human_bytes(_sum_since(24 * 7)), "win30d": human_bytes(_sum_since(24 * 30)),
-                 "top_conn": [dict(x) for x in connection.execute("SELECT u.username, r.listen_port, r.note, s.conn_tcp, s.conn_udp FROM node_rule_stats s JOIN forward_rules r ON r.node_id = s.node_id AND r.listen_port = s.listen_port JOIN users u ON u.id = r.owner_id ORDER BY (s.conn_tcp + s.conn_udp) DESC LIMIT 5").fetchall()]}
+                 "top_conn": [dict(x) for x in connection.execute("SELECT u.username, r.listen_port, r.note, s.conn_tcp, s.conn_udp FROM node_rule_stats s JOIN forward_rules r ON r.node_id = s.node_id AND r.listen_port = s.listen_port JOIN users u ON u.id = r.owner_id JOIN nodes nd ON nd.id = s.node_id WHERE r.paused_reason = '' AND s.updated_at >= ? AND nd.last_seen >= ? ORDER BY (s.conn_tcp + s.conn_udp) DESC LIMIT 5", (_fresh_cut, _online_cut)).fetchall()]}
         tab = request.args.get("tab", "overview")
         if tab not in {"overview", "bandwidth", "traffic", "connections"}:
             tab = "overview"
@@ -2426,26 +2462,29 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
     def admin_nodes_live() -> Any:
         connection = get_db()
         now_dt = datetime.now(timezone.utc)
+        _fresh_cut, _online_cut = live_cutoff_strings(now_dt)
         out = {}
         for row in connection.execute("SELECT * FROM nodes ORDER BY id").fetchall():
             nid = int(row["id"])
-            st = connection.execute("SELECT COALESCE(SUM(conn_tcp),0) + COALESCE(SUM(conn_udp),0) AS c, COALESCE(SUM(out_bps),0) AS up, COALESCE(SUM(in_bps),0) AS down FROM node_rule_stats WHERE node_id = ?", (nid,)).fetchone()
+            online = node_online(row["last_seen"], now_dt)
+            st = connection.execute(
+                "SELECT COALESCE(SUM(s.conn_tcp),0) + COALESCE(SUM(s.conn_udp),0) AS c, COALESCE(SUM(s.out_bps),0) AS up, COALESCE(SUM(s.in_bps),0) AS down "
+                "FROM node_rule_stats s JOIN forward_rules r ON r.node_id = s.node_id AND r.listen_port = s.listen_port JOIN nodes nd ON nd.id = s.node_id "
+                "WHERE s.node_id = ? AND r.paused_reason = '' AND s.updated_at >= ? AND nd.last_seen >= ?",
+                (nid, _fresh_cut, _online_cut),
+            ).fetchone()
             tt = connection.execute("SELECT COALESCE(inbound_bytes,0), COALESCE(outbound_bytes,0) FROM node_traffic_totals WHERE node_id = ?", (nid,)).fetchone()
             down_total = int(tt[0]) if tt else 0; up_total = int(tt[1]) if tt else 0
-            try:
-                metrics = json.loads(row["metrics"] or "{}")
-            except Exception:
-                metrics = {}
+            metrics = {}
+            if online:
+                try:
+                    metrics = json.loads(row["metrics"] or "{}")
+                except Exception:
+                    metrics = {}
             try:
                 info = json.loads(row["info"] or "{}")
             except Exception:
                 info = {}
-            online = False
-            try:
-                if row["last_seen"]:
-                    online = (now_dt - parse_utc(str(row["last_seen"]))).total_seconds() < 90
-            except Exception:
-                pass
             out[str(nid)] = {"conn": int(st["c"] or 0), "up": float(st["up"] or 0), "down": float(st["down"] or 0),
                              "total": up_total + down_total, "up_total": up_total, "down_total": down_total,
                              "cpu": metrics.get("cpu_pct"), "mem": metrics.get("mem_pct"), "disk": metrics.get("disk_pct"),
@@ -2463,12 +2502,13 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         now_dt = datetime.now(timezone.utc)
         day = now_dt.astimezone(PANEL_TIMEZONE).strftime("%Y-%m-%d")
         _today_start, _today_end = local_day_utc_bounds(now_dt)
+        _fresh_cut, _online_cut = live_cutoff_strings(now_dt)
         users = connection.execute("SELECT * FROM users ORDER BY id").fetchall()
         out = {}
         conns_total = 0
         for u in users:
             uid = int(u["id"])
-            conns = connection.execute("SELECT COALESCE(SUM(s.conn_tcp + s.conn_udp),0) FROM node_rule_stats s JOIN forward_rules r ON r.node_id = s.node_id AND r.listen_port = s.listen_port WHERE r.owner_id = ?", (uid,)).fetchone()[0]
+            conns = connection.execute("SELECT COALESCE(SUM(s.conn_tcp + s.conn_udp),0) " + NODE_LIVE_JOIN + " AND r.owner_id = ?", (_fresh_cut, _online_cut, uid)).fetchone()[0]
             tday = connection.execute("SELECT COALESCE(SUM(inbound_bytes + outbound_bytes),0) FROM traffic_buckets WHERE owner_id = ? AND bucket_at >= ? AND bucket_at < ?", (uid, _today_start, _today_end)).fetchone()[0]
             usage = monthly_usage(connection, u)
             _rc = connection.execute("SELECT COUNT(*) FROM forward_rules WHERE owner_id = ?", (uid,)).fetchone()[0]
@@ -2477,7 +2517,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         today_bucket = connection.execute("SELECT COALESCE(SUM(inbound_bytes + outbound_bytes),0) FROM traffic_buckets WHERE bucket_at >= ? AND bucket_at < ?", (_today_start, _today_end)).fetchone()[0]
         total = connection.execute("SELECT COALESCE(SUM(inbound_bytes + outbound_bytes),0) FROM rule_totals").fetchone()[0]
         try:
-            _aux = connection.execute("SELECT COALESCE(SUM(in_bps),0), COALESCE(SUM(out_bps),0) FROM node_rule_stats").fetchone()
+            _aux = connection.execute("SELECT COALESCE(SUM(s.in_bps),0), COALESCE(SUM(s.out_bps),0) " + NODE_LIVE_JOIN, (_fresh_cut, _online_cut)).fetchone()
             _rx, _tx = float(_aux[0] or 0), float(_aux[1] or 0)
         except Exception:
             _rx = _tx = 0.0
@@ -2487,7 +2527,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
             _online = False
             try:
                 if _n["last_seen"]:
-                    _online = (now_dt - parse_utc(str(_n["last_seen"]))).total_seconds() < 90
+                    _online = node_online(_n["last_seen"], now_dt)
             except Exception:
                 pass
             _nrc = connection.execute("SELECT COUNT(*) FROM forward_rules WHERE node_id = ?", (_nid,)).fetchone()[0]
@@ -2496,7 +2536,9 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         _sr = connection.execute("SELECT COUNT(*) AS n, COALESCE(SUM(CASE WHEN paused_reason = '' THEN 1 ELSE 0 END),0) AS a FROM forward_rules").fetchone()
         _sn = int(connection.execute("SELECT COUNT(*) FROM nodes").fetchone()[0] or 0)
         _sn_on = sum(1 for _v in nodes_out.values() if _v.get("online"))
-        return jsonify({"users": out, "nodes": nodes_out, "summary": {"users": int(_su["n"] or 0), "users_active": int(_su["a"] or 0), "rules": int(_sr["n"] or 0), "rules_active": int(_sr["a"] or 0), "nodes": _sn, "nodes_online": _sn_on, "conns": conns_total, "today": human_bytes(int(today_bucket)), "total": human_bytes(int(total)), "rx": human_bytes(int(_rx)) + "/s", "tx": human_bytes(int(_tx)) + "/s", "tcp": int(connection.execute("SELECT COALESCE(SUM(conn_tcp),0) FROM node_rule_stats").fetchone()[0] or 0), "udp": int(connection.execute("SELECT COALESCE(SUM(conn_udp),0) FROM node_rule_stats").fetchone()[0] or 0)}, "ts": now()})
+        _sum_tc = connection.execute("SELECT COALESCE(SUM(s.conn_tcp),0), COALESCE(SUM(s.conn_udp),0) " + NODE_LIVE_JOIN, (_fresh_cut, _online_cut)).fetchone()
+        _sum_tcp = int(_sum_tc[0] or 0); _sum_udp = int(_sum_tc[1] or 0)
+        return jsonify({"users": out, "nodes": nodes_out, "summary": {"users": int(_su["n"] or 0), "users_active": int(_su["a"] or 0), "rules": int(_sr["n"] or 0), "rules_active": int(_sr["a"] or 0), "nodes": _sn, "nodes_online": _sn_on, "conns": conns_total, "today": human_bytes(int(today_bucket)), "total": human_bytes(int(total)), "rx": human_bytes(int(_rx)) + "/s", "tx": human_bytes(int(_tx)) + "/s", "tcp": _sum_tcp, "udp": _sum_udp}, "ts": now()})
 
     @app.get("/admin/rules")
     @admin_required
@@ -2517,15 +2559,26 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
     def nodes_page() -> str:
         connection = get_db()
         nodes = [_node_view(row) for row in connection.execute("SELECT * FROM nodes ORDER BY id").fetchall()]
+        _fresh_cut, _online_cut = live_cutoff_strings()
         for _n in nodes:
             try:
                 _nid = int(_n["id"])
-                _st = connection.execute("SELECT COALESCE(SUM(conn_tcp),0) AS t, COALESCE(SUM(conn_udp),0) AS u FROM node_rule_stats WHERE node_id = ?", (_nid,)).fetchone()
+                _st = connection.execute(
+                    "SELECT COALESCE(SUM(s.conn_tcp),0) AS t, COALESCE(SUM(s.conn_udp),0) AS u "
+                    "FROM node_rule_stats s JOIN forward_rules r ON r.node_id = s.node_id AND r.listen_port = s.listen_port JOIN nodes nd ON nd.id = s.node_id "
+                    "WHERE s.node_id = ? AND r.paused_reason = '' AND s.updated_at >= ? AND nd.last_seen >= ?",
+                    (_nid, _fresh_cut, _online_cut),
+                ).fetchone()
                 _n["conn_tcp"], _n["conn_udp"] = int(_st["t"]), int(_st["u"])
                 _tt = connection.execute("SELECT COALESCE(SUM(inbound_bytes),0) AS i, COALESCE(SUM(outbound_bytes),0) AS o FROM node_traffic_totals WHERE node_id = ?", (_nid,)).fetchone()
                 _n["down_total"], _n["up_total"] = int(_tt["i"]), int(_tt["o"])
                 _n["total_bytes"] = _n["down_total"] + _n["up_total"]
-                _rt = connection.execute("SELECT COALESCE(SUM(out_bps),0) AS up, COALESCE(SUM(in_bps),0) AS down, MIN(latency_ms) AS lat FROM node_rule_stats WHERE node_id = ?", (_nid,)).fetchone()
+                _rt = connection.execute(
+                    "SELECT COALESCE(SUM(s.out_bps),0) AS up, COALESCE(SUM(s.in_bps),0) AS down, MIN(s.latency_ms) AS lat "
+                    "FROM node_rule_stats s JOIN forward_rules r ON r.node_id = s.node_id AND r.listen_port = s.listen_port JOIN nodes nd ON nd.id = s.node_id "
+                    "WHERE s.node_id = ? AND r.paused_reason = '' AND s.updated_at >= ? AND nd.last_seen >= ?",
+                    (_nid, _fresh_cut, _online_cut),
+                ).fetchone()
                 _n["rate_up"], _n["rate_down"], _n["min_latency"] = float(_rt["up"] or 0), float(_rt["down"] or 0), _rt["lat"]
                 _mm = _n.get("metrics") or {}
                 _n["throughput"] = float(_mm.get("net_tx_bps") or 0) + float(_mm.get("net_rx_bps") or 0)
@@ -2614,6 +2667,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
     @admin_required
     def admin_nodes() -> str:
         connection = get_db()
+        _fresh_cut, _online_cut = live_cutoff_strings()
         nodes = []
         for row in connection.execute("SELECT * FROM nodes ORDER BY id").fetchall():
             view = _node_view(row)
@@ -2624,11 +2678,16 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
                 view["multiplier"] = float(row["multiplier"] or 1)
                 view["rate_limit_mbps"] = int(row["rate_limit_mbps"] or 0)
                 view["max_connections"] = int(row["max_connections"] or 0)
-                view["metrics"] = json.loads(row["metrics"] or "{}")
+                view["metrics"] = json.loads(row["metrics"] or "{}") if view.get("state") == "online" else {}
             except Exception:
                 view["metrics"] = {}
             try:
-                _st = connection.execute("SELECT COALESCE(SUM(conn_tcp),0) AS t, COALESCE(SUM(conn_udp),0) AS u, COALESCE(SUM(out_bps),0) AS up, COALESCE(SUM(in_bps),0) AS down FROM node_rule_stats WHERE node_id = ?", (int(row["id"]),)).fetchone()
+                _st = connection.execute(
+                    "SELECT COALESCE(SUM(s.conn_tcp),0) AS t, COALESCE(SUM(s.conn_udp),0) AS u, COALESCE(SUM(s.out_bps),0) AS up, COALESCE(SUM(s.in_bps),0) AS down "
+                    "FROM node_rule_stats s JOIN forward_rules r ON r.node_id = s.node_id AND r.listen_port = s.listen_port JOIN nodes nd ON nd.id = s.node_id "
+                    "WHERE s.node_id = ? AND r.paused_reason = '' AND s.updated_at >= ? AND nd.last_seen >= ?",
+                    (int(row["id"]), _fresh_cut, _online_cut),
+                ).fetchone()
                 view["conn"] = int(_st["t"] or 0) + int(_st["u"] or 0)
                 view["rate_up"] = float(_st["up"] or 0)
                 view["rate_down"] = float(_st["down"] or 0)
@@ -2664,7 +2723,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
             try:
                 _nrow = connection.execute("SELECT last_seen FROM nodes WHERE id = ?", (int(new_node_id),)).fetchone()
                 _ts = parse_utc(str(_nrow["last_seen"] or "")) if _nrow and _nrow["last_seen"] else None
-                if _ts is not None and (datetime.now(timezone.utc) - _ts).total_seconds() < 90:
+                if node_online(_nrow["last_seen"] if _nrow else ""):
                     access_connected_name = new_node_name
                     new_command = new_node_name = new_node_id = None
                     new_command_expires_at = None
@@ -2773,7 +2832,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
             ts = parse_utc(last) if last else None
             if ts is not None:
                 age = int((datetime.now(timezone.utc) - ts).total_seconds())
-                ok = age < 90
+                ok = age is not None and age < NODE_ONLINE_SECONDS
         except Exception:
             ok = False
         add_audit("node_test", row["name"], f"id={node_id}; ok={ok}; age={age}")
@@ -2837,7 +2896,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
                 return redirect(url_for("admin_nodes"))
             try:
                 _ts = parse_utc(str(row["last_seen"] or "")) if row["last_seen"] else None
-                if _ts is not None and (datetime.now(timezone.utc) - _ts).total_seconds() < 90:
+                if node_online(row["last_seen"]):
                     flash("该节点 Agent 仍在线：请先在目标机器执行卸载命令，并用「测试连通性」确认失败后再删除。", "error")
                     return redirect(url_for("admin_nodes"))
             except Exception:
@@ -2960,6 +3019,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         rules_by_port = {int(r["listen_port"]): r for r in connection.execute("SELECT * FROM forward_rules WHERE node_id = ?", (node_id,)).fetchall()}
         day = now_dt.astimezone(PANEL_TIMEZONE).strftime("%Y-%m-%d")
         _today_start, _today_end = local_day_utc_bounds(now_dt)
+        _fresh_cut, _online_cut = live_cutoff_strings(now_dt)
         incoming = payload.get("rules") if isinstance(payload.get("rules"), dict) else {}
         for port_text, item in incoming.items():
             try:
@@ -3308,6 +3368,13 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
                         rule_id=rule_id,
                         remove_listen_port=remove_old_listen_port,
                     )
+                if int(current["node_id"] or 0) != 0 and (int(current["node_id"] or 0) != int(node_id or 0) or int(current["listen_port"]) != int(listen_port)):
+                    connection.execute("DELETE FROM node_rule_stats WHERE node_id = ? AND listen_port = ?", (int(current["node_id"]), int(current["listen_port"])))
+                if pause_reason:
+                    connection.execute(
+                        "UPDATE node_rule_stats SET conn_tcp=0, conn_udp=0, out_bps=0, in_bps=0, latency_ms=NULL WHERE node_id = ? AND listen_port = ?",
+                        (int(node_id or 0), int(listen_port)),
+                    )
                 add_audit(
                     "rule_update", str(rule_id),
                     f"{previous.listen_port} → {previous.destination_ip}:{previous.destination_port}; "
@@ -3353,6 +3420,9 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
                     "DELETE FROM rule_totals WHERE listen_port = ? AND owner_id = ?",
                     (removed.listen_port, removed.owner_id),
                 )
+                if int(row["node_id"] or 0) != 0:
+                    connection.execute("DELETE FROM node_rule_stats WHERE node_id = ? AND listen_port = ?", (int(row["node_id"]), int(row["listen_port"])))
+                    connection.execute("DELETE FROM node_rule_daily WHERE node_id = ? AND listen_port = ?", (int(row["node_id"]), int(row["listen_port"])))
                 warnings: list[str] = []
                 if int(row["node_id"] or 0) == 0:
                     warnings = manager.firewall_close(removed, shared_destination)
@@ -3403,6 +3473,11 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
             "UPDATE forward_rules SET paused_reason = ?, manual_disabled = ? WHERE id = ?",
             (new_pause, 1 if new_pause == "manual" else 0, rule_id),
         )
+        if int(row["node_id"] or 0) != 0 and new_pause:
+            connection.execute(
+                "UPDATE node_rule_stats SET conn_tcp=0, conn_udp=0, out_bps=0, in_bps=0, latency_ms=NULL WHERE node_id = ? AND listen_port = ?",
+                (int(row["node_id"]), int(row["listen_port"])),
+            )
         add_audit(action, str(rule_id), f"{row['listen_port']} → {row['destination_ip']}:{row['destination_port']}; paused_reason={new_pause or 'none'}")
         connection.commit()
         if int(row["node_id"] or 0) == 0:
@@ -3851,26 +3926,29 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         connection = get_db()
         out = {}
         now_dt = datetime.now(timezone.utc)
+        _fresh_cut, _online_cut = live_cutoff_strings(now_dt)
         for row in connection.execute("SELECT id, multiplier, last_seen, metrics FROM nodes ORDER BY id").fetchall():
             nid = int(row["id"])
-            st = connection.execute("SELECT COALESCE(SUM(conn_tcp + conn_udp),0) AS c, COALESCE(SUM(out_bps),0) AS up, COALESCE(SUM(in_bps),0) AS down, MIN(latency_ms) AS lat FROM node_rule_stats WHERE node_id = ?", (nid,)).fetchone()
+            online = node_online(row["last_seen"], now_dt)
+            st = connection.execute(
+                "SELECT COALESCE(SUM(s.conn_tcp + s.conn_udp),0) AS c, COALESCE(SUM(s.out_bps),0) AS up, COALESCE(SUM(s.in_bps),0) AS down, MIN(s.latency_ms) AS lat "
+                "FROM node_rule_stats s JOIN forward_rules r ON r.node_id = s.node_id AND r.listen_port = s.listen_port JOIN nodes nd ON nd.id = s.node_id "
+                "WHERE s.node_id = ? AND r.paused_reason = '' AND s.updated_at >= ? AND nd.last_seen >= ?",
+                (nid, _fresh_cut, _online_cut),
+            ).fetchone()
             tt = connection.execute("SELECT COALESCE(inbound_bytes,0), COALESCE(outbound_bytes,0) FROM node_traffic_totals WHERE node_id = ?", (nid,)).fetchone()
             down_total = int(tt[0]) if tt else 0; up_total = int(tt[1]) if tt else 0
-            try:
-                metrics = json.loads(row["metrics"] or "{}")
-            except Exception:
-                metrics = {}
-            online = False
-            try:
-                if row["last_seen"]:
-                    online = (now_dt - parse_utc(str(row["last_seen"]))).total_seconds() < 90
-            except Exception:
-                pass
+            metrics = {}
+            if online:
+                try:
+                    metrics = json.loads(row["metrics"] or "{}")
+                except Exception:
+                    metrics = {}
             out[str(nid)] = {"conn": int(st["c"] or 0), "up": float(st["up"] or 0), "down": float(st["down"] or 0), "lat": st["lat"],
                              "up_total": up_total, "down_total": down_total, "total": up_total + down_total,
                              "cpu": metrics.get("cpu_pct"), "mem": metrics.get("mem_pct"), "disk": metrics.get("disk_pct"), "load": metrics.get("load"),
                              "online": online, "mult": float(row["multiplier"] or 1),
-                             "throughput": float(metrics.get("net_tx_bps") or 0) + float(metrics.get("net_rx_bps") or 0)}
+                             "throughput": (float(metrics.get("net_tx_bps") or 0) + float(metrics.get("net_rx_bps") or 0)) if online else 0.0}
         return jsonify({"nodes": out, "ts": now()})
 
     @app.get("/api/overview")
@@ -3882,10 +3960,17 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         agent_tcp = agent_udp = 0
         agent_rx = agent_tx = 0.0
         today_total = 0
+        _fresh_cut, _online_cut = live_cutoff_strings()
+        _agent_live: dict[tuple[int, int], sqlite3.Row] = {}
         try:
+            for _x in connection.execute(
+                "SELECT s.node_id, s.listen_port, s.latency_ms, s.conn_tcp, s.conn_udp, s.in_bps, s.out_bps " + NODE_LIVE_JOIN,
+                (_fresh_cut, _online_cut),
+            ).fetchall():
+                _agent_live[(int(_x["node_id"]), int(_x["listen_port"]))] = _x
             own_rows = connection.execute("SELECT node_id, listen_port FROM forward_rules").fetchall() if _scope_all else connection.execute("SELECT node_id, listen_port FROM forward_rules WHERE owner_id = ?", (user["id"],)).fetchall()
             for r in own_rows:
-                st = connection.execute("SELECT conn_tcp, conn_udp, in_bps, out_bps FROM node_rule_stats WHERE node_id=? AND listen_port=?", (int(r["node_id"]), int(r["listen_port"]))).fetchone()
+                st = _agent_live.get((int(r["node_id"]), int(r["listen_port"])))
                 if st:
                     agent_tcp += int(st["conn_tcp"]); agent_udp += int(st["conn_udp"])
                     agent_rx += float(st["in_bps"]); agent_tx += float(st["out_bps"])
@@ -3945,10 +4030,11 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
                 "inbound_limit_mbps": rule["inbound_limit_mbps"], "outbound_limit_mbps": rule["outbound_limit_mbps"],
             })
         try:
-            _agent_lat = {(int(x["node_id"]), int(x["listen_port"])): x["latency_ms"] for x in connection.execute("SELECT node_id, listen_port, latency_ms FROM node_rule_stats").fetchall()}
-            _agent_conn = {(int(x["node_id"]), int(x["listen_port"])): int(x["conn_tcp"] or 0) + int(x["conn_udp"] or 0) for x in connection.execute("SELECT node_id, listen_port, conn_tcp, conn_udp FROM node_rule_stats").fetchall()}
+            _agent_lat = {k: v["latency_ms"] for k, v in _agent_live.items()}
+            _agent_conn = {k: int(v["conn_tcp"] or 0) + int(v["conn_udp"] or 0) for k, v in _agent_live.items()}
         except Exception:
             _agent_lat = {}
+            _agent_conn = {}
         for _row, _rule in zip(rows, rules):
             _row["paused"] = bool(_rule["paused_reason"])
             _row["paused_reason"] = str(_rule["paused_reason"] or "")

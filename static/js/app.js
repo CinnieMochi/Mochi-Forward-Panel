@@ -1156,12 +1156,12 @@
         set("up", fmtB(n.up) + "/s"); set("down", fmtB(n.down) + "/s");
         set("up_total", "累计 " + fmtB(n.up_total));
         set("down_total", "累计 " + fmtB(n.down_total));
-        const applyPct = (k, v) => { const el = card.querySelector('[data-an="' + k + '"]'); const pr = card.querySelector('[data-anprog="' + k + '"]'); if (v === null || v === undefined) { if (el) el.textContent = "—"; return; } const cls = pctCls(Number(v)); if (el) { el.textContent = v + "%"; el.className = "resource-value " + cls; } if (pr) { pr.value = Number(v) || 0; pr.className = "bar resource-progress " + cls; } };
+        const applyPct = (k, v) => { const el = card.querySelector('[data-an="' + k + '"]'); const pr = card.querySelector('[data-anprog="' + k + '"]'); if (v === null || v === undefined) { if (el) { el.textContent = "—"; el.className = "resource-value"; } if (pr) { pr.value = 0; pr.className = "bar resource-progress"; } return; } const cls = pctCls(Number(v)); if (el) { el.textContent = v + "%"; el.className = "resource-value " + cls; } if (pr) { pr.value = Number(v) || 0; pr.className = "bar resource-progress " + cls; } };
         applyPct("cpu", n.cpu); applyPct("mem", n.mem); applyPct("disk", n.disk);
-        const applyConn = (k, v) => { const el = card.querySelector('[data-an="' + k + '"]'); const pr = card.querySelector('[data-anprog="' + k + '"]'); if (v === null || v === undefined) return; const cls = connCls(Number(v)); if (el) { el.textContent = String(v); el.className = "resource-value " + cls; } if (pr) { pr.value = Math.min(Number(v) || 0, 10000); pr.className = "bar resource-progress " + cls; } };
+        const applyConn = (k, v) => { const el = card.querySelector('[data-an="' + k + '"]'); const pr = card.querySelector('[data-anprog="' + k + '"]'); if (v === null || v === undefined) { if (el) { el.textContent = "—"; el.className = "resource-value"; } if (pr) { pr.value = 0; pr.className = "bar resource-progress"; } return; } const cls = connCls(Number(v)); if (el) { el.textContent = String(v); el.className = "resource-value " + cls; } if (pr) { pr.value = Math.min(Number(v) || 0, 10000); pr.className = "bar resource-progress " + cls; } };
         applyConn("tcp", n.tcp_conns); applyConn("udp", n.udp_conns);
         const le = card.querySelector('[data-an="load"]');
-        if (le && n.load !== null && n.load !== undefined) { const lv = Number(n.load); le.textContent = String(n.load); le.className = "resource-value nc-load " + loadCls(isNaN(lv) ? 0 : lv); }
+        if (le && n.load !== null && n.load !== undefined) { const lv = Number(n.load); le.textContent = String(n.load); le.className = "resource-value nc-load " + loadCls(isNaN(lv) ? 0 : lv); } else if (le) { le.textContent = "—"; le.className = "resource-value nc-load"; }
         const chip = card.querySelector(".status-chip");
         if (chip) {
           chip.classList.toggle("offline", n.online === false);
