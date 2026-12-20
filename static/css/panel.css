@@ -1299,3 +1299,15 @@ html[data-theme="dark"] .login-light-shell .login-form-wrap label.login-remember
 html[data-theme="dark"] .uninstall-block{border-top-color:#21262d}
 html[data-theme="dark"] .uninstall-title{color:#e6edf3}
 html[data-theme="dark"] .uninstall-label{color:#9aa4b2}
+
+/* ===== v2.0.25: install / uninstall view toggle on node management ===== */
+.access-view-toggle{display:inline-flex;align-items:center;justify-content:center;height:32px;padding:0 14px;border:1px solid transparent;border-radius:8px;font-size:13px;font-weight:600;line-height:1;cursor:pointer;white-space:nowrap;transition:background .15s ease,border-color .15s ease,color .15s ease}
+.access-view-toggle.is-uninstall{background:#e5484d;border-color:#e5484d;color:#fff;box-shadow:0 4px 12px rgba(229,72,77,.22)}
+.access-view-toggle.is-uninstall:hover{background:#cf2e34;border-color:#cf2e34}
+.access-view-toggle.is-install{background:#165dff;border-color:#165dff;color:#fff;box-shadow:0 4px 12px rgba(22,93,255,.22)}
+.access-view-toggle.is-install:hover{background:#0e42d2;border-color:#0e42d2}
+.access-view-body[hidden]{display:none!important}
+html[data-theme="dark"] .access-view-toggle.is-uninstall{background:#b6232b;border-color:#b6232b;color:#fff}
+html[data-theme="dark"] .access-view-toggle.is-uninstall:hover{background:#9b1c23}
+html[data-theme="dark"] .access-view-toggle.is-install{background:#2563eb;border-color:#2563eb;color:#fff}
+html[data-theme="dark"] .access-head__ico[hidden]{display:none}

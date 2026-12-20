@@ -2,12 +2,13 @@
 {% from '_icons.html' import phead %}
 {% block title %}节点管理 · Mochi Forward{% endblock %}{% block page_name %}节点管理{% endblock %}
 {% block content %}
-{% call phead('chip', '节点管理', '添加节点后把一键命令粘贴到目标 VPS 的 root 终端执行；每个节点使用独立密钥，Agent 只出站连接面板。') %}<button class="access-settings" type="button" data-dialog-open="add-node-dialog">接入设置</button>{% endcall %}
+{% call phead('chip', '节点管理', '添加节点后把一键命令粘贴到目标 VPS 的 root 终端执行；每个节点使用独立密钥，Agent 只出站连接面板。') %}<button class="access-view-toggle is-uninstall" type="button" data-access-view-toggle>切换至卸载</button>{% endcall %}
 <section class="panel mb16 access-panel" data-access-panel data-access-node="{{ new_node_id or '' }}" data-access-node-name="{{ new_node_name or '' }}">
   <div class="access-head">
-    <div class="access-head__title"><span class="access-head__ico"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><circle cx="24" cy="24" r="18"/><path d="M6 24h36M24 6c6 5 9 11 9 18s-3 13-9 18c-6-5-9-11-9-18s3-13 9-18z"/></svg></span><h2>一键安装Agent</h2></div>
-    <button class="access-settings" type="button" data-dialog-open="add-node-dialog"><svg viewBox="0 0 48 48" width="14" height="14" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"><circle cx="24" cy="24" r="7"/><path d="M24 4v7M24 37v7M4 24h7M37 24h7M10 10l5 5M33 33l5 5M38 10l-5 5M15 33l-5 5"/></svg> 接入设置</button>
+    <div class="access-head__title"><span class="access-head__ico" data-access-ico="install"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><circle cx="24" cy="24" r="18"/><path d="M6 24h36M24 6c6 5 9 11 9 18s-3 13-9 18c-6-5-9-11-9-18s3-13 9-18z"/></svg></span><span class="access-head__ico" data-access-ico="uninstall" hidden><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M10 14h28M18 14V8h12v6M14 14l2 26h16l2-26M20 21v12M28 21v12"/></svg></span><h2 data-access-title>一键安装Agent</h2></div>
+    <button class="access-settings" type="button" data-dialog-open="add-node-dialog" data-access-settings><svg viewBox="0 0 48 48" width="14" height="14" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"><circle cx="24" cy="24" r="7"/><path d="M24 4v7M24 37v7M4 24h7M37 24h7M10 10l5 5M33 33l5 5M38 10l-5 5M15 33l-5 5"/></svg> 接入设置</button>
   </div>
+  <div class="access-view-body" data-access-view="install">
   <div class="access-os-row">
     
     <div class="access-meta"><span class="mode-pill"><i></i>主动模式</span>{% if new_command %}<span class="access-expiry exp-green" data-countdown="{{ new_command_expires_at or '' }}">有效期剩余 10:00</span>{% else %}<span class="access-expiry">授权 10 分钟有效</span>{% endif %}</div>
@@ -27,9 +28,10 @@
     {% set pending_nodes = nodes|selectattr('state', 'equalto', 'pending')|list %}
     {% if access_connected_name %}<span class="access-status__pill access-status__pill--ok"><i></i>节点已上线</span><p>一键接入命令已自动关闭。</p>{% elif new_command or pending_nodes %}<span class="access-status__pill"><i></i>等待服务器连接…</span><p>通常在执行后 1 分钟内连上；连上后下方节点卡片会变为「在线」。</p>{% else %}<span class="access-status__pill access-status__pill--ok"><i></i>所有节点均已接入</span><p>当前没有等待接入的节点。</p>{% endif %}
   </div>
-  
+  <div class="access-foot access-foot--end"><span class="access-foot__note">请通过 SSH 登录目标机后粘贴上述命令执行</span></div>
+  </div>
+  <div class="access-view-body" data-access-view="uninstall" hidden>
   <div class="uninstall-block">
-    <div class="uninstall-title">一键卸载命令</div>
     <div class="uninstall-row">
       <div class="uninstall-label">① 面板卸载命令（在<b>面板机</b>的 root 终端执行）：停止并移除 mochi-forward-panel / mochi-forward-ws 服务、Caddy 站点与日志、nftables 转发表、环境文件、程序目录、数据库与全部备份</div>
       <code class="cmd-box" id="panel-uninstall-cmd">curl -fsSL https://raw.githubusercontent.com/CinnieMochi/Mochi-Forward-Panel/main/install.sh -o /tmp/nfp-install.sh && sudo bash /tmp/nfp-install.sh --uninstall --yes --purge</code>
@@ -41,7 +43,8 @@
       <button class="button secondary cmd-copy" type="button" data-copy="sudo bash -c 'systemctl disable --now mochi-agent 2>/dev/null || true; rm -f /etc/systemd/system/mochi-agent.service /usr/local/sbin/mochi-agent.py /etc/nftables.d/port-forward.conf /tmp/mochi-agent.sh; rm -rf /etc/mochi-agent; rmdir /etc/nftables.d 2>/dev/null || true; systemctl daemon-reload 2>/dev/null || true; systemctl reset-failed mochi-agent 2>/dev/null || true; nft delete table ip port_forward 2>/dev/null || true; echo mochi-agent-removed'">复制</button>
     </div>
   </div>
-<div class="access-foot access-foot--end"><span class="access-foot__note">请通过 SSH 登录目标机后粘贴上述命令执行</span></div>
+  <div class="access-foot access-foot--end"><span class="access-foot__note">请通过 SSH 登录目标机后粘贴上述命令执行</span></div>
+  </div>
 </section>
 <dialog id="add-node-dialog" class="confirm-dialog"><form method="post" action="{{ url_for('admin_nodes') }}" class="dialog-card">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">

@@ -1309,3 +1309,26 @@
   document.addEventListener("click", (e) => { if (!menu.contains(e.target)) close(); });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); });
 })();
+
+// --- node management: toggle between one-click install and uninstall views ---
+(() => {
+  const panel = document.querySelector("[data-access-panel]");
+  const toggle = document.querySelector("[data-access-view-toggle]");
+  if (!panel || !toggle) return;
+  let view = "install";
+  const applyView = (next) => {
+    view = next === "uninstall" ? "uninstall" : "install";
+    const uninstall = view === "uninstall";
+    panel.querySelectorAll("[data-access-view]").forEach((el) => { el.hidden = el.dataset.accessView !== view; });
+    panel.querySelectorAll("[data-access-ico]").forEach((el) => { el.hidden = el.dataset.accessIco !== view; });
+    const title = panel.querySelector("[data-access-title]");
+    if (title) title.textContent = uninstall ? "一键卸载命令" : "一键安装Agent";
+    const settings = panel.querySelector("[data-access-settings]");
+    if (settings) settings.hidden = uninstall;
+    toggle.textContent = uninstall ? "切换至安装" : "切换至卸载";
+    toggle.classList.toggle("is-uninstall", !uninstall);
+    toggle.classList.toggle("is-install", uninstall);
+  };
+  applyView(view);
+  toggle.addEventListener("click", () => applyView(view === "uninstall" ? "install" : "uninstall"));
+})();

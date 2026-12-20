@@ -24,7 +24,7 @@
     <div class="insight-item"><span class="insight-item__label">实时吞吐</span><strong data-nsum="throughput">{{ sum_tp|bytes_label }}/s</strong></div>
     <div class="insight-item"><span class="insight-item__label">最低倍率</span><strong data-nsum="mult">×{{ min_mult }}</strong></div>
     <div class="insight-item"><span class="insight-item__label">活跃连接</span><strong data-nsum="conn">{{ sum_conn }}</strong></div>
-    <div class="insight-item"><span class="insight-item__label">规则限制</span><strong>{% if rule_limit %}{{ rule_limit }} 条{% else %}不限{% endif %}</strong></div>
+    <div class="insight-item"><span class="insight-item__label">规则限制</span><strong>{% if rule_limit %}{{ rule_limit }}{% else %}不限{% endif %}</strong></div>
   </section>
   <section class="node-grid node-grid--panel">
     {% for n in nodes %}
