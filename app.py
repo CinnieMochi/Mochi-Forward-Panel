@@ -73,7 +73,7 @@ _connection_cache: tuple[float, dict[str, object]] = (
 )
 _probe_cache: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
 
-PANEL_VERSION = "2.0.25"
+PANEL_VERSION = "2.0.26"
 UPDATE_REPO = os.environ.get("PANEL_UPDATE_REPO", "CinnieMochi/Mochi-Forward-Panel")
 UPDATE_ARCHIVE_NAME = "mochi-forward-panel.tar.gz"
 LATEST_RELEASE_TTL = 900.0
@@ -126,6 +126,23 @@ def local_day_utc_bounds(at: datetime | None = None) -> tuple[str, str]:
     start_utc = start_local.astimezone(timezone.utc).strftime(UTC_TIME_FORMAT)
     end_utc = (start_local + timedelta(days=1)).astimezone(timezone.utc).strftime(UTC_TIME_FORMAT)
     return start_utc, end_utc
+
+
+def window_traffic_totals(connection: sqlite3.Connection, now_dt: datetime | None = None) -> dict[str, int]:
+    """Rolling 24h / 7d / 30d traffic across all owners from 5-minute traffic_buckets."""
+    at = now_dt or datetime.now(timezone.utc)
+    c24 = (at - timedelta(hours=24)).strftime(UTC_TIME_FORMAT)
+    c7 = (at - timedelta(hours=24 * 7)).strftime(UTC_TIME_FORMAT)
+    c30 = (at - timedelta(hours=24 * 30)).strftime(UTC_TIME_FORMAT)
+    row = connection.execute(
+        "SELECT "
+        "COALESCE(SUM(CASE WHEN bucket_at >= ? THEN inbound_bytes + outbound_bytes ELSE 0 END), 0), "
+        "COALESCE(SUM(CASE WHEN bucket_at >= ? THEN inbound_bytes + outbound_bytes ELSE 0 END), 0), "
+        "COALESCE(SUM(CASE WHEN bucket_at >= ? THEN inbound_bytes + outbound_bytes ELSE 0 END), 0) "
+        "FROM traffic_buckets WHERE bucket_at >= ?",
+        (c24, c7, c30, c30),
+    ).fetchone()
+    return {"win24": int(row[0] or 0), "win7d": int(row[1] or 0), "win30d": int(row[2] or 0)}
 
 
 NODE_ONLINE_SECONDS = 30
@@ -469,6 +486,7 @@ def init_schema(app: Flask) -> None:
             CREATE INDEX IF NOT EXISTS idx_rules_owner ON forward_rules(owner_id);
             CREATE INDEX IF NOT EXISTS idx_audit_created ON audit_events(created_at DESC);
             CREATE INDEX IF NOT EXISTS idx_traffic_owner_time ON traffic_buckets(owner_id, bucket_at);
+            CREATE INDEX IF NOT EXISTS idx_traffic_bucket_time ON traffic_buckets(bucket_at);
             CREATE TABLE IF NOT EXISTS traffic_packages (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -706,6 +724,10 @@ def init_schema(app: Flask) -> None:
                 connection.execute(
                     """CREATE INDEX IF NOT EXISTS idx_traffic_owner_time
                        ON traffic_buckets(owner_id, bucket_at)"""
+                )
+                connection.execute(
+                    """CREATE INDEX IF NOT EXISTS idx_traffic_bucket_time
+                       ON traffic_buckets(bucket_at)"""
                 )
                 connection.commit()
             except Exception:
@@ -2471,12 +2493,10 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
             _rx, _tx = float(_aux[0] or 0), float(_aux[1] or 0)
         except Exception:
             _rx = _tx = 0.0
-        def _sum_since(hours):
-            cutoff = (now_dt - timedelta(hours=hours)).strftime(UTC_TIME_FORMAT)
-            return int(connection.execute("SELECT COALESCE(SUM(inbound_bytes + outbound_bytes),0) FROM traffic_buckets WHERE bucket_at >= ?", (cutoff,)).fetchone()[0])
+        _wins = window_traffic_totals(connection, now_dt)
         _tc = connection.execute("SELECT COALESCE(SUM(s.conn_tcp),0), COALESCE(SUM(s.conn_udp),0) " + NODE_LIVE_JOIN, (_fresh_cut, _online_cut)).fetchone()
         extra = {"tcp": int(_tc[0] or 0), "udp": int(_tc[1] or 0), "rx": human_bytes(int(_rx)) + "/s", "tx": human_bytes(int(_tx)) + "/s",
-                 "win24": human_bytes(_sum_since(24)), "win7d": human_bytes(_sum_since(24 * 7)), "win30d": human_bytes(_sum_since(24 * 30)),
+                 "win24": human_bytes(_wins["win24"]), "win7d": human_bytes(_wins["win7d"]), "win30d": human_bytes(_wins["win30d"]),
                  "top_conn": [dict(x) for x in connection.execute("SELECT u.username, r.listen_port, r.note, s.conn_tcp, s.conn_udp FROM node_rule_stats s JOIN forward_rules r ON r.node_id = s.node_id AND r.listen_port = s.listen_port JOIN users u ON u.id = r.owner_id JOIN nodes nd ON nd.id = s.node_id WHERE r.paused_reason = '' AND s.updated_at >= ? AND nd.last_seen >= ? ORDER BY (s.conn_tcp + s.conn_udp) DESC LIMIT 5", (_fresh_cut, _online_cut)).fetchall()]}
         tab = request.args.get("tab", "overview")
         if tab not in {"overview", "bandwidth", "traffic", "connections"}:
@@ -2526,11 +2546,17 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
     def admin_overview_live() -> Any:
         connection = get_db()
         now_dt = datetime.now(timezone.utc)
-        day = now_dt.astimezone(PANEL_TIMEZONE).strftime("%Y-%m-%d")
         _today_start, _today_end = local_day_utc_bounds(now_dt)
         _fresh_cut, _online_cut = live_cutoff_strings(now_dt)
         users = connection.execute("SELECT * FROM users ORDER BY id").fetchall()
+        totals_by_owner = {
+            int(r["owner_id"]): int(r["b"] or 0)
+            for r in connection.execute(
+                "SELECT owner_id, COALESCE(SUM(inbound_bytes + outbound_bytes), 0) AS b FROM rule_totals GROUP BY owner_id"
+            ).fetchall()
+        }
         out = {}
+        share = []
         conns_total = 0
         for u in users:
             uid = int(u["id"])
@@ -2538,7 +2564,9 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
             tday = connection.execute("SELECT COALESCE(SUM(inbound_bytes + outbound_bytes),0) FROM traffic_buckets WHERE owner_id = ? AND bucket_at >= ? AND bucket_at < ?", (uid, _today_start, _today_end)).fetchone()[0]
             usage = monthly_usage(connection, u)
             _rc = connection.execute("SELECT COUNT(*) FROM forward_rules WHERE owner_id = ?", (uid,)).fetchone()[0]
-            out[str(uid)] = {"conns": int(conns), "today": human_bytes(int(tday)), "usage": human_bytes(int(usage)), "rules": int(_rc), "max_rules": int(u["max_rules"] or 0)}
+            _tot = int(totals_by_owner.get(uid, 0))
+            out[str(uid)] = {"conns": int(conns), "today": human_bytes(int(tday)), "usage": human_bytes(int(usage)), "rules": int(_rc), "max_rules": int(u["max_rules"] or 0), "total": human_bytes(_tot)}
+            share.append([str(u["username"]), _tot])
             conns_total += int(conns)
         today_bucket = connection.execute("SELECT COALESCE(SUM(inbound_bytes + outbound_bytes),0) FROM traffic_buckets WHERE bucket_at >= ? AND bucket_at < ?", (_today_start, _today_end)).fetchone()[0]
         total = connection.execute("SELECT COALESCE(SUM(inbound_bytes + outbound_bytes),0) FROM rule_totals").fetchone()[0]
@@ -2564,7 +2592,27 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         _sn_on = sum(1 for _v in nodes_out.values() if _v.get("online"))
         _sum_tc = connection.execute("SELECT COALESCE(SUM(s.conn_tcp),0), COALESCE(SUM(s.conn_udp),0) " + NODE_LIVE_JOIN, (_fresh_cut, _online_cut)).fetchone()
         _sum_tcp = int(_sum_tc[0] or 0); _sum_udp = int(_sum_tc[1] or 0)
-        return jsonify({"users": out, "nodes": nodes_out, "summary": {"users": int(_su["n"] or 0), "users_active": int(_su["a"] or 0), "rules": int(_sr["n"] or 0), "rules_active": int(_sr["a"] or 0), "nodes": _sn, "nodes_online": _sn_on, "conns": conns_total, "today": human_bytes(int(today_bucket)), "total": human_bytes(int(total)), "rx": human_bytes(int(_rx)) + "/s", "tx": human_bytes(int(_tx)) + "/s", "tcp": _sum_tcp, "udp": _sum_udp}, "ts": now()})
+        _wins = window_traffic_totals(connection, now_dt)
+        top_conn = [dict(x) for x in connection.execute(
+            "SELECT u.username, r.listen_port, r.note, s.conn_tcp, s.conn_udp FROM node_rule_stats s "
+            "JOIN forward_rules r ON r.node_id = s.node_id AND r.listen_port = s.listen_port "
+            "JOIN users u ON u.id = r.owner_id JOIN nodes nd ON nd.id = s.node_id "
+            "WHERE r.paused_reason = '' AND s.updated_at >= ? AND nd.last_seen >= ? "
+            "ORDER BY (s.conn_tcp + s.conn_udp) DESC, r.listen_port ASC LIMIT 5",
+            (_fresh_cut, _online_cut),
+        ).fetchall()]
+        return jsonify({
+            "users": out, "nodes": nodes_out, "share": share, "top_conn": top_conn,
+            "summary": {
+                "users": int(_su["n"] or 0), "users_active": int(_su["a"] or 0),
+                "rules": int(_sr["n"] or 0), "rules_active": int(_sr["a"] or 0),
+                "nodes": _sn, "nodes_online": _sn_on, "conns": conns_total,
+                "today": human_bytes(int(today_bucket)), "total": human_bytes(int(total)),
+                "rx": human_bytes(int(_rx)) + "/s", "tx": human_bytes(int(_tx)) + "/s",
+                "tcp": _sum_tcp, "udp": _sum_udp,
+                "win24": human_bytes(_wins["win24"]), "win7d": human_bytes(_wins["win7d"]), "win30d": human_bytes(_wins["win30d"]),
+            }, "ts": now(),
+        })
 
     @app.get("/admin/rules")
     @admin_required

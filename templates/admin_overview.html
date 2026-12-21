@@ -21,7 +21,7 @@
 </div>
 <section class="panel mb16"><div class="panel-heading"><div><h2>用户情况</h2><p>共 {{ user_rows|length }} 个账户</p></div></div>
   <div class="table-wrap"><table class="admin-table"><thead><tr><th>用户</th><th>角色 / 状态</th><th>规则数</th><th>本期已用</th><th>本期配额</th><th>累计流量</th><th>今日流量</th><th>活跃连接</th><th>到期时间</th></tr></thead><tbody>
-  {% for u in user_rows %}<tr data-admin-user="{{ u.id }}"><td><strong>{{ u.username }}</strong><small class="rule-owner-name">{{ u.identity_id }}</small></td><td>{{ '管理员' if u.role == 'admin' else '普通用户' }} · {{ '启用' if u.active else '停用' }}</td><td data-uf="rules">{{ u.rules }}{% if u.max_rules %} / {{ u.max_rules }}{% endif %}</td><td data-uf="usage">{{ u.usage_label }}</td><td>{{ u.quota_label }}</td><td>{{ u.total_label }}</td><td data-uf="today">{{ u.today_label }}</td><td data-uf="conns">{{ u.conns }}</td><td>{{ u.expires_at }}</td></tr>{% endfor %}
+  {% for u in user_rows %}<tr data-admin-user="{{ u.id }}"><td><strong>{{ u.username }}</strong><small class="rule-owner-name">{{ u.identity_id }}</small></td><td>{{ '管理员' if u.role == 'admin' else '普通用户' }} · {{ '启用' if u.active else '停用' }}</td><td data-uf="rules">{{ u.rules }}{% if u.max_rules %} / {{ u.max_rules }}{% endif %}</td><td data-uf="usage">{{ u.usage_label }}</td><td>{{ u.quota_label }}</td><td data-uf="total">{{ u.total_label }}</td><td data-uf="today">{{ u.today_label }}</td><td data-uf="conns">{{ u.conns }}</td><td>{{ u.expires_at }}</td></tr>{% endfor %}
   </tbody></table></div>
 </section>
 <section class="panel"><div class="panel-heading"><div><h2>节点概况</h2><p>共 {{ node_rows|length }} 个节点</p></div></div>
@@ -34,9 +34,9 @@
 {% set kind = 'bandwidth' %}{% include '_scope_analytics.html' %}
 {% elif tab == 'traffic' %}
 <div class="admin-stat-grid admin-stat-grid--four">
-  <div class="stat-card"><div><span class="stat-label">近 24 小时流量</span><strong class="stat-value">{{ extra.win24 }}</strong><small>全部用户 下行+上行</small></div></div>
-  <div class="stat-card"><div><span class="stat-label">近 7 天流量</span><strong class="stat-value">{{ extra.win7d }}</strong><small>全部用户 下行+上行</small></div></div>
-  <div class="stat-card"><div><span class="stat-label">近 30 天流量</span><strong class="stat-value">{{ extra.win30d }}</strong><small>全部用户 下行+上行</small></div></div>
+  <div class="stat-card"><div><span class="stat-label">近 24 小时流量</span><strong class="stat-value" data-asum="win24">{{ extra.win24 }}</strong><small>全部用户 下行+上行</small></div></div>
+  <div class="stat-card"><div><span class="stat-label">近 7 天流量</span><strong class="stat-value" data-asum="win7d">{{ extra.win7d }}</strong><small>全部用户 下行+上行</small></div></div>
+  <div class="stat-card"><div><span class="stat-label">近 30 天流量</span><strong class="stat-value" data-asum="win30d">{{ extra.win30d }}</strong><small>全部用户 下行+上行</small></div></div>
   <div class="stat-card"><div><span class="stat-label">全站累计流量</span><strong class="stat-value" data-asum="total">{{ summary.total_label }}</strong><small>全部周期累计</small></div></div>
 </div>
 <section class="panel mb16"><div class="panel-heading"><div><h2>用户累计流量分布</h2><p>各用户全部周期累计；悬浮/点击查看占比</p></div></div>
@@ -45,7 +45,7 @@
 {% elif tab == 'connections' %}
 {% set kind = 'connections' %}{% include '_scope_analytics.html' %}
 <section class="panel mb16"><div class="panel-heading"><div><h2>活跃规则 Top 5</h2><p>按当前 TCP + UDP 连接数排序</p></div></div>
-  <div class="table-wrap"><table class="admin-table"><thead><tr><th>用户</th><th>规则</th><th>监听端口</th><th>TCP</th><th>UDP</th><th>合计</th></tr></thead><tbody>
+  <div class="table-wrap"><table class="admin-table"><thead><tr><th>用户</th><th>规则</th><th>监听端口</th><th>TCP</th><th>UDP</th><th>合计</th></tr></thead><tbody data-admin-top-conn>
   {% for r in extra.top_conn %}<tr><td>{{ r.username }}</td><td>{{ r.note or '未备注' }}</td><td>{{ r.listen_port }}</td><td>{{ r.conn_tcp }}</td><td>{{ r.conn_udp }}</td><td><strong>{{ r.conn_tcp + r.conn_udp }}</strong></td></tr>{% else %}<tr><td colspan="6" class="muted">暂无连接数据</td></tr>{% endfor %}
   </tbody></table></div></section>
 {% include '_scope_conn_list.html' %}

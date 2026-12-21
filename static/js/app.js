@@ -530,7 +530,7 @@
     const normalized = period.includes("T") ? period : period.replace(" ", "T");
     const date = new Date(`${normalized}${normalized.length === 16 ? ":00" : "T00:00:00"}Z`);
     if (Number.isNaN(date.getTime())) return period;
-    if (Number(days) === 30) return date.toLocaleDateString([], {month: "2-digit", day: "2-digit"});
+    if (Number(days) >= 30) return date.toLocaleDateString([], {month: "2-digit", day: "2-digit"});
     return date.toLocaleString([], {month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false});
   };
   const historyPanel = document.querySelector("[data-history-url]");
@@ -545,6 +545,8 @@
   let historyPage = 1;
   let historyPageSize = 30;
   let historyInterval = 1;
+  let historyBusy = false;
+  let historyCacheKey = "";
 
   const renderHistoryPage = () => {
     if (!historyBody) return;
@@ -589,24 +591,37 @@
     nextPageButton.disabled = historyPage === totalPages;
   };
 
-  async function loadHistory(days = 1) {
+  async function loadHistory(days = 1, preserve = false) {
     if (!historyPanel) return;
     const kind = historyPanel.dataset.chartKind;
-    const response = await fetch(`${historyPanel.dataset.historyUrl}?kind=${kind}&days=${days}`);
-    if (!response.ok) return;
-    const data = await response.json();
-    const rawPoints = data.points.map((point) => {
-      const traffic = readTraffic(point);
-      return {...point, period: periodLabel(point.period, days), rx: traffic.rx, tx: traffic.tx};
-    });
-    historyInterval = Number(data.interval_seconds) || 1;
-    historyRows = rawPoints.slice().reverse();
-    historyPage = 1;
-    renderHistoryPage();
-    historyChartPoints = kind === "bandwidth"
-      ? rawPoints.map((point) => ({...point, rx: point.rx / historyInterval, tx: point.tx / historyInterval}))
-      : rawPoints;
-    drawChart(historyChartPoints, kind === "bandwidth");
+    const targetDays = Number(days) || 1;
+    const url = new URL(historyPanel.dataset.historyUrl, window.location.origin);
+    url.searchParams.set("kind", kind);
+    url.searchParams.set("days", String(days));
+    historyBusy = true;
+    try {
+      const response = await fetch(url.toString(), { headers: { Accept: "application/json" } });
+      if (!response.ok) return;
+      const data = await response.json();
+      const cacheKey = JSON.stringify(data.points || []) + "|" + String(data.interval_seconds || "");
+      if (preserve && cacheKey === historyCacheKey) return;
+      historyCacheKey = cacheKey;
+      const rawPoints = (data.points || []).map((point) => {
+        const traffic = readTraffic(point);
+        return {...point, period: periodLabel(point.period, targetDays), rx: traffic.rx, tx: traffic.tx};
+      });
+      historyInterval = Number(data.interval_seconds) || 1;
+      historyRows = rawPoints.slice().reverse();
+      if (!preserve) historyPage = 1;
+      renderHistoryPage();
+      historyChartPoints = kind === "bandwidth"
+        ? rawPoints.map((point) => ({...point, rx: point.rx / historyInterval, tx: point.tx / historyInterval}))
+        : rawPoints;
+      drawChart(historyChartPoints, kind === "bandwidth");
+    } catch (error) {
+    } finally {
+      historyBusy = false;
+    }
   }
 
   pageSizeSelect?.addEventListener("change", () => {
@@ -648,6 +663,10 @@
   const initialRange = document.querySelector("[data-range] .active")?.dataset.rangeValue;
   if (initialRange && initialRange !== "live") loadHistory(initialRange);
   if (overview) window.setInterval(loadOverview, 1000);
+  window.setInterval(() => {
+    const active = document.querySelector("[data-range] .active")?.dataset.rangeValue;
+    if (historyPanel && active && active !== "live" && !historyBusy) loadHistory(active, true);
+  }, 3000);
 
   // --- version dialog and in-panel update -------------------------------
   const versionDialog = document.getElementById("version-dialog");
@@ -1040,7 +1059,7 @@
   const fmtB = (v) => { let n = Number(v) || 0, u = ["B", "KB", "MB", "GB", "TB"], i = 0; while (n >= 1024 && i < 4) { n /= 1024; i += 1; } return (i === 0 ? n.toFixed(0) : n.toFixed(2)) + " " + u[i]; };
   const parse = (name, def) => { try { return JSON.parse(root.dataset[name] || "null") || def; } catch (e) { return def; } };
   const trend = parse("adminTrend", []);
-  const share = parse("adminShare", []);
+  let share = parse("adminShare", []);
   const prep = (cv) => { const dpr = window.devicePixelRatio || 1; const w = cv.clientWidth || 480, h = cv.clientHeight || 220; cv.width = w * dpr; cv.height = h * dpr; const ctx = cv.getContext("2d"); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, w, h); return { ctx, w, h }; };
   const tipFor = (cv) => {
     let tip = cv.parentElement.querySelector(".chart-tip");
@@ -1094,21 +1113,53 @@
     const { ctx, w, h } = prep(cv);
     cv._bars = [];
     const empty = cv.parentElement.querySelector(".chart-empty");
-    const rows = share.filter((p) => Number(p[1]) > 0).sort((a, b) => b[1] - a[1]).slice(0, 8);
-    if (!rows.length) { if (empty) empty.style.display = "block"; return; } if (empty) empty.style.display = "none";
-    const max = Math.max(...rows.map((p) => Number(p[1])), 1);
-    const rowH = Math.min(30, (h - 10) / rows.length);
+    const all = share.filter((p) => Number(p[1]) > 0).sort((a, b) => Number(b[1]) - Number(a[1]));
+    if (!all.length) { if (empty) empty.style.display = "block"; return; } if (empty) empty.style.display = "none";
+    const totalBytes = all.reduce((sum, p) => sum + Number(p[1]), 0) || 1;
+    let rows = all.map((p) => [String(p[0]), Number(p[1])]);
+    if (rows.length > 8) {
+      const top = rows.slice(0, 7);
+      const rest = rows.slice(7).reduce((sum, p) => sum + p[1], 0);
+      top.push(["其他用户", rest]);
+      rows = top;
+    }
+    const max = Math.max(...rows.map((p) => p[1]), 1);
+    const rowH = Math.min(30, (h - 10) / Math.max(1, rows.length));
     const labelW = 84, valueW = 96, barX = labelW + 6, barMax = Math.max(40, w - barX - valueW - 8);
     ctx.font = "12px sans-serif";
     rows.forEach((p, i) => {
-      const y = 8 + i * rowH; const barW = barMax * (Number(p[1]) / max);
+      const y = 8 + i * rowH; const barW = barMax * (p[1] / max);
       ctx.fillStyle = "#165dff"; ctx.fillRect(barX, y + 4, Math.max(2, barW), rowH - 12);
       ctx.fillStyle = "#4e5969"; ctx.textAlign = "left"; ctx.fillText(String(p[0]).slice(0, 10), 4, y + rowH / 2 + 3);
       ctx.fillStyle = "#1d2129"; ctx.textAlign = "right"; ctx.fillText(fmtB(p[1]), w - 6, y + rowH / 2 + 3);
       ctx.textAlign = "left";
-      cv._bars.push({ x0: 0, x1: w, y0: y, y1: y + rowH, text: String(p[0]) + " · 累计 " + fmtB(p[1]) + " · 占比 " + (Number(p[1]) / max * 100).toFixed(0) + "%" });
+      cv._bars.push({ x0: 0, x1: w, y0: y, y1: y + rowH, text: String(p[0]) + " · 累计 " + fmtB(p[1]) + " · 占比 " + (p[1] / totalBytes * 100).toFixed(1) + "%" });
     });
     bindTip(cv);
+  };
+  const renderTopConn = (rows) => {
+    const tbody = root.querySelector("[data-admin-top-conn]");
+    if (!tbody) return;
+    const items = Array.isArray(rows) ? rows : [];
+    tbody.replaceChildren();
+    if (!items.length) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 6; td.className = "muted"; td.textContent = "暂无连接数据";
+      tr.append(td); tbody.append(tr);
+      return;
+    }
+    items.forEach((r) => {
+      const tr = document.createElement("tr");
+      [String(r.username || ""), String(r.note || "未备注"), String(r.listen_port), String(r.conn_tcp), String(r.conn_udp)].forEach((text) => {
+        const td = document.createElement("td"); td.textContent = text; tr.append(td);
+      });
+      const totalTd = document.createElement("td");
+      const strong = document.createElement("strong");
+      strong.textContent = String((Number(r.conn_tcp) || 0) + (Number(r.conn_udp) || 0));
+      totalTd.append(strong); tr.append(totalTd);
+      tbody.append(tr);
+    });
   };
   drawTrend(); drawShare();
   document.addEventListener("admin:tab", () => { drawTrend(); drawShare(); });
@@ -1138,6 +1189,8 @@
           const on = tr.querySelector('[data-anf="online"]'); if (on) on.textContent = nd.online ? "在线" : "离线";
           const rc = tr.querySelector('[data-anf="rules"]'); if (rc) rc.textContent = String(nd.rules);
         });
+        if (Array.isArray(data.share)) { share = data.share; drawShare(); }
+        if (Array.isArray(data.top_conn)) renderTopConn(data.top_conn);
       }
     } catch (e) {} finally { busy = false; }
   }, 1000);

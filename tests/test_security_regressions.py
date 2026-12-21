@@ -1058,6 +1058,114 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertEqual(r60.status_code, 200)
         self.assertEqual(r60.get_json()["interval_seconds"], 86400)
 
+    def test_history_scope_all_uses_all_owners_and_5min_bandwidth_scale(self):
+        admin = self.web.test_client()
+        self.login(admin, "admin", "PreviewOnly!2026")
+        connection = sqlite3.connect(self.web.config["DATABASE"])
+        try:
+            admin_id = connection.execute("SELECT id FROM users WHERE username='admin'").fetchone()[0]
+            member_id = connection.execute("SELECT id FROM users WHERE username='member'").fetchone()[0]
+            bucket = datetime.now(timezone.utc).replace(minute=(datetime.now(timezone.utc).minute // 5) * 5, second=0, microsecond=0)
+            bucket_at = bucket.strftime("%Y-%m-%d %H:%M:%S UTC")
+            connection.execute(
+                "INSERT INTO traffic_buckets (rule_id, owner_id, bucket_at, inbound_bytes, outbound_bytes, rx_bytes, tx_bytes) VALUES (0, ?, ?, 100, 20, 100, 20)",
+                (admin_id, bucket_at),
+            )
+            connection.execute(
+                "INSERT INTO traffic_buckets (rule_id, owner_id, bucket_at, inbound_bytes, outbound_bytes, rx_bytes, tx_bytes) VALUES (0, ?, ?, 40, 10, 40, 10)",
+                (member_id, bucket_at),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+        personal = admin.get("/api/history?kind=bandwidth&days=1").get_json()
+        all_site = admin.get("/api/history?kind=bandwidth&days=1&scope=all").get_json()
+        self.assertEqual(personal["interval_seconds"], 300)
+        self.assertEqual(all_site["interval_seconds"], 300)
+        self.assertTrue(all_site["points"])
+        for point in all_site["points"]:
+            self.assertEqual(len(point["period"]), 16)
+            self.assertEqual(int(point["period"][14:16]) % 5, 0)
+        personal_in = sum(int(p["inbound"] or 0) for p in personal["points"])
+        all_in = sum(int(p["inbound"] or 0) for p in all_site["points"])
+        self.assertEqual(all_in - personal_in, 40)
+        traffic_all = admin.get("/api/history?kind=traffic&days=1&scope=all").get_json()
+        self.assertEqual(traffic_all["interval_seconds"], 3600)
+
+    def test_admin_overview_live_is_all_site_and_ranks_top_conn_dynamically(self):
+        admin = self.web.test_client()
+        self.login(admin, "admin", "PreviewOnly!2026")
+        connection = sqlite3.connect(self.web.config["DATABASE"])
+        try:
+            admin_id = connection.execute("SELECT id FROM users WHERE username='admin'").fetchone()[0]
+            member_id = connection.execute("SELECT id FROM users WHERE username='member'").fetchone()[0]
+            stamp = now()
+            connection.execute("INSERT INTO nodes (id, name, token_hash, status, last_seen, created_at) VALUES (1, 'n1', 'hash-live', 'online', ?, ?)", (stamp, stamp))
+            connection.execute(
+                "INSERT INTO forward_rules (listen_port, destination_ip, destination_port, owner_id, node_id, inbound_limit_mbps, outbound_limit_mbps, paused_reason, created_at) VALUES (20001, '8.8.8.8', 443, ?, 1, 0, 0, '', ?)",
+                (admin_id, stamp),
+            )
+            connection.execute(
+                "INSERT INTO forward_rules (listen_port, destination_ip, destination_port, owner_id, node_id, inbound_limit_mbps, outbound_limit_mbps, paused_reason, created_at) VALUES (20002, '1.1.1.1', 443, ?, 1, 0, 0, '', ?)",
+                (member_id, stamp),
+            )
+            connection.execute("INSERT INTO node_rule_stats (node_id, listen_port, raw_out, raw_in, latency_ms, conn_tcp, conn_udp, out_bps, in_bps, updated_at) VALUES (1, 20001, 0, 0, 1.0, 2, 0, 0, 0, ?)", (stamp,))
+            connection.execute("INSERT INTO node_rule_stats (node_id, listen_port, raw_out, raw_in, latency_ms, conn_tcp, conn_udp, out_bps, in_bps, updated_at) VALUES (1, 20002, 0, 0, 1.0, 7, 1, 0, 0, ?)", (stamp,))
+            connection.execute("INSERT INTO rule_totals (listen_port, owner_id, inbound_bytes, outbound_bytes, updated_at) VALUES (20001, ?, 100, 50, ?)", (admin_id, stamp))
+            connection.execute("INSERT INTO rule_totals (listen_port, owner_id, inbound_bytes, outbound_bytes, updated_at) VALUES (20002, ?, 40, 10, ?)", (member_id, stamp))
+            bucket_at = datetime.now(timezone.utc).replace(minute=(datetime.now(timezone.utc).minute // 5) * 5, second=0, microsecond=0).strftime("%Y-%m-%d %H:%M:%S UTC")
+            connection.execute("INSERT INTO traffic_buckets (rule_id, owner_id, bucket_at, inbound_bytes, outbound_bytes, rx_bytes, tx_bytes) VALUES (1, ?, ?, 30, 20, 30, 20)", (admin_id, bucket_at))
+            connection.execute("INSERT INTO traffic_buckets (rule_id, owner_id, bucket_at, inbound_bytes, outbound_bytes, rx_bytes, tx_bytes) VALUES (2, ?, ?, 5, 5, 5, 5)", (member_id, bucket_at))
+            connection.commit()
+        finally:
+            connection.close()
+        response = admin.get("/api/admin/overview_live")
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()
+        for key in ("win24", "win7d", "win30d"):
+            self.assertIn(key, data["summary"])
+        self.assertEqual(data["top_conn"][0]["listen_port"], 20002)
+        self.assertEqual(data["top_conn"][0]["username"], "member")
+        self.assertIn(["admin", 150], data["share"])
+        self.assertIn(["member", 50], data["share"])
+        self.assertEqual(data["users"][str(member_id)]["total"], "50 B")
+        connection = sqlite3.connect(self.web.config["DATABASE"])
+        try:
+            connection.execute("UPDATE node_rule_stats SET conn_tcp=20, conn_udp=0 WHERE node_id=1 AND listen_port=20001")
+            connection.commit()
+        finally:
+            connection.close()
+        second = admin.get("/api/admin/overview_live").get_json()
+        self.assertEqual(second["top_conn"][0]["listen_port"], 20001)
+        self.assertEqual(second["top_conn"][0]["conn_tcp"], 20)
+        template = admin.get("/admin/overview?tab=traffic").get_data(as_text=True)
+        self.assertIn('data-asum="win24"', template)
+        self.assertIn('data-asum="win30d"', template)
+        template_conn = admin.get("/admin/overview?tab=connections").get_data(as_text=True)
+        self.assertIn("data-admin-top-conn", template_conn)
+        script = (Path(__file__).resolve().parent.parent / "static" / "js" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("new URL(historyPanel.dataset.historyUrl, window.location.origin)", script)
+        self.assertNotIn("historyPanel.dataset.historyUrl}?kind=", script)
+
+    def test_admin_analytics_pages_render_all_site_kind_and_live_hooks(self):
+        admin = self.web.test_client()
+        self.login(admin, "admin", "PreviewOnly!2026")
+        traffic = admin.get("/admin/analytics/traffic").get_data(as_text=True)
+        self.assertIn('data-history-url="/api/history?scope=all"', traffic)
+        self.assertIn('data-chart-kind="traffic"', traffic)
+        self.assertIn('data-overview-url="/api/overview?scope=all"', traffic)
+        self.assertIn('data-metric="previous-hour-rx"', traffic)
+        bandwidth = admin.get("/admin/analytics/bandwidth").get_data(as_text=True)
+        self.assertIn('data-chart-kind="bandwidth"', bandwidth)
+        self.assertIn('data-range-value="live"', bandwidth)
+        self.assertIn('data-metric="rx"', bandwidth)
+        connections = admin.get("/admin/analytics/connections").get_data(as_text=True)
+        self.assertIn('data-metric="tcp-connections"', connections)
+        self.assertIn("data-connection-list", connections)
+        personal = admin.get("/analytics/traffic").get_data(as_text=True)
+        self.assertIn('data-chart-kind="traffic"', personal)
+        self.assertIn('data-history-url="/api/history"', personal)
+
     def test_admin_can_edit_rule_owner(self):
         admin = self.web.test_client()
         self.login(admin, "admin", "PreviewOnly!2026")

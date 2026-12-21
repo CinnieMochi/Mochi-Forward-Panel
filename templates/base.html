@@ -19,7 +19,7 @@
 {%- endmacro %}
   {% if user %}
   {% set ep = request.endpoint %}
-  {% set kind = ((request.view_args or {}).get('kind') or '') if ep == 'analytics' else '' %}
+  {% set _nav_kind = ((request.view_args or {}).get('kind') or '') if ep == 'analytics' else '' %}
   <aside class="sidebar" id="sidebar">
     <a class="brand" href="{{ url_for('overview') }}"><img class="brand-logo__mark" width="34" height="34" src="{{ url_for('static', filename='img/logo.svg') }}" alt="Mochi"><span class="brand-lockup"><span class="brand-title">Mochi</span><span class="brand-sub">Forward · 转发管理控制台</span></span></a>
     <nav aria-label="主导航">
@@ -28,9 +28,9 @@
       {{ navitem(url_for('rules_page'), 'rules', '转发规则', ep == 'rules_page') }}
       {{ navitem(url_for('nodes_page'), 'nodes', '可用节点', ep == 'nodes_page') }}
       <p class="side__group-title">监控</p>
-      {{ navitem(url_for('analytics', kind='bandwidth'), 'bandwidth', '带宽记录', ep == 'analytics' and kind == 'bandwidth') }}
-      {{ navitem(url_for('analytics', kind='traffic'), 'traffic', '流量统计', ep == 'analytics' and kind == 'traffic') }}
-      {{ navitem(url_for('analytics', kind='connections'), 'connections', '实时连接', ep == 'analytics' and kind == 'connections') }}
+      {{ navitem(url_for('analytics', kind='bandwidth'), 'bandwidth', '带宽记录', ep == 'analytics' and _nav_kind == 'bandwidth') }}
+      {{ navitem(url_for('analytics', kind='traffic'), 'traffic', '流量统计', ep == 'analytics' and _nav_kind == 'traffic') }}
+      {{ navitem(url_for('analytics', kind='connections'), 'connections', '实时连接', ep == 'analytics' and _nav_kind == 'connections') }}
       <p class="side__group-title">资产</p>
       {{ navitem(url_for('packages_page'), 'packages', '我的流量包', ep == 'packages_page') }}
       <p class="side__group-title">账户</p>
