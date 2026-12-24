@@ -1,3 +1,4 @@
+import hashlib
 import os
 import re
 import sqlite3
@@ -23,6 +24,7 @@ from app import (
     create_app,
     desired_pause_reason,
     desired_rule_pause_reason,
+    human_bytes,
     measured_monthly_usage,
     monthly_cycle_end,
     monthly_cycle_start,
@@ -1165,6 +1167,136 @@ class SecurityRegressionTests(unittest.TestCase):
         personal = admin.get("/analytics/traffic").get_data(as_text=True)
         self.assertIn('data-chart-kind="traffic"', personal)
         self.assertIn('data-history-url="/api/history"', personal)
+
+    def test_multi_node_multiplier_billing_vs_raw_bandwidth_history(self):
+        admin = self.web.test_client()
+        self.login(admin, "admin", "PreviewOnly!2026")
+        connection = sqlite3.connect(self.web.config["DATABASE"])
+        try:
+            admin_id = connection.execute("SELECT id FROM users WHERE username='admin'").fetchone()[0]
+            member_id = connection.execute("SELECT id FROM users WHERE username='member'").fetchone()[0]
+            stamp = now()
+            token_a = "node-mult-a"
+            token_b = "node-mult-b"
+            connection.execute(
+                "INSERT INTO nodes (id, name, token_hash, status, created_at, last_seen, multiplier) VALUES (1, 'n1', ?, 'online', ?, ?, 1.0)",
+                (hashlib.sha256(token_a.encode()).hexdigest(), stamp, stamp),
+            )
+            connection.execute(
+                "INSERT INTO nodes (id, name, token_hash, status, created_at, last_seen, multiplier) VALUES (2, 'n2', ?, 'online', ?, ?, 0.5)",
+                (hashlib.sha256(token_b.encode()).hexdigest(), stamp, stamp),
+            )
+            connection.execute(
+                "INSERT INTO forward_rules (listen_port, destination_ip, destination_port, owner_id, node_id, inbound_limit_mbps, outbound_limit_mbps, paused_reason, created_at) VALUES (30001, '8.8.8.8', 443, ?, 1, 0, 0, '', ?)",
+                (admin_id, stamp),
+            )
+            connection.execute(
+                "INSERT INTO forward_rules (listen_port, destination_ip, destination_port, owner_id, node_id, inbound_limit_mbps, outbound_limit_mbps, paused_reason, created_at) VALUES (30002, '8.8.8.8', 443, ?, 2, 0, 0, '', ?)",
+                (admin_id, stamp),
+            )
+            connection.execute(
+                "INSERT INTO forward_rules (listen_port, destination_ip, destination_port, owner_id, node_id, inbound_limit_mbps, outbound_limit_mbps, paused_reason, created_at) VALUES (30003, '1.1.1.1', 443, ?, 2, 0, 0, '', ?)",
+                (member_id, stamp),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+
+        def report(token, rules):
+            response = admin.post("/api/agent/report", headers={"X-Node-Token": token}, json={"system": {}, "rules": rules})
+            self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+
+        # Baseline counters (no delta yet).
+        report(token_a, {"30001": {"out": 1000, "in": 2000, "tcp": 2, "udp": 0, "latency_ms": 1.2}})
+        report(token_b, {
+            "30002": {"out": 500, "in": 900, "tcp": 1, "udp": 0, "latency_ms": 1.0},
+            "30003": {"out": 800, "in": 700, "tcp": 0, "udp": 1, "latency_ms": 1.0},
+        })
+        # Second report produces raw deltas: n1(rule 30001): out 400 / in 600 (x1.0)
+        # n2(rule 30002, admin): out 100 / in 300 (x0.5 -> 50 / 150);
+        # n2(rule 30003, member): out 200 / in 100 (x0.5 -> 100 / 50).
+        report(token_a, {"30001": {"out": 1400, "in": 2600, "tcp": 2, "udp": 0, "latency_ms": 1.2}})
+        report(token_b, {
+            "30002": {"out": 600, "in": 1200, "tcp": 1, "udp": 0, "latency_ms": 1.0},
+            "30003": {"out": 1000, "in": 800, "tcp": 0, "udp": 1, "latency_ms": 1.0},
+        })
+
+        connection = sqlite3.connect(self.web.config["DATABASE"])
+        try:
+            buckets = {}
+            for row in connection.execute(
+                "SELECT r.listen_port, SUM(t.inbound_bytes), SUM(t.outbound_bytes), SUM(t.raw_inbound_bytes), SUM(t.raw_outbound_bytes) "
+                "FROM traffic_buckets t JOIN forward_rules r ON r.id = t.rule_id GROUP BY r.listen_port"
+            ).fetchall():
+                buckets[int(row[0])] = [int(row[1]), int(row[2]), int(row[3]), int(row[4])]
+            self.assertEqual(buckets[30001], [600, 400, 600, 400])
+            self.assertEqual(buckets[30002], [150, 50, 300, 100])
+            self.assertEqual(buckets[30003], [50, 100, 100, 200])
+            totals = {int(r[0]): (int(r[1]), int(r[2])) for r in connection.execute("SELECT listen_port, inbound_bytes, outbound_bytes FROM rule_totals").fetchall()}
+            self.assertEqual(totals[30001], (600, 400))
+            self.assertEqual(totals[30002], (150, 50))
+            self.assertEqual(totals[30003], (50, 100))
+            node_totals = {int(r[0]): (int(r[1]), int(r[2])) for r in connection.execute("SELECT node_id, inbound_bytes, outbound_bytes FROM node_traffic_totals").fetchall()}
+            self.assertEqual(node_totals[1], (600, 400))
+            self.assertEqual(node_totals[2], (200, 150))
+        finally:
+            connection.close()
+
+        # Traffic statistics: billed (multiplier applied), personal and all-site, summed over nodes.
+        personal_traffic = admin.get("/api/history?kind=traffic&days=1").get_json()["points"]
+        self.assertEqual(sum(int(p["inbound"] or 0) for p in personal_traffic), 750)
+        self.assertEqual(sum(int(p["outbound"] or 0) for p in personal_traffic), 450)
+        all_traffic = admin.get("/api/history?kind=traffic&days=1&scope=all").get_json()["points"]
+        self.assertEqual(sum(int(p["inbound"] or 0) for p in all_traffic), 800)
+        self.assertEqual(sum(int(p["outbound"] or 0) for p in all_traffic), 550)
+
+        # Bandwidth records: raw bytes without multiplier, personal and all-site, summed over nodes.
+        personal_bw = admin.get("/api/history?kind=bandwidth&days=1").get_json()["points"]
+        self.assertEqual(sum(int(p["inbound"] or 0) for p in personal_bw), 900)
+        self.assertEqual(sum(int(p["outbound"] or 0) for p in personal_bw), 500)
+        all_bw = admin.get("/api/history?kind=bandwidth&days=1&scope=all").get_json()["points"]
+        self.assertEqual(sum(int(p["inbound"] or 0) for p in all_bw), 1000)
+        self.assertEqual(sum(int(p["outbound"] or 0) for p in all_bw), 700)
+        self.assertEqual(all_bw[-1]["rx"], 1000)
+        self.assertEqual(all_bw[-1]["tx"], 700)
+
+        with patch(
+            "app.cached_connection_snapshot",
+            return_value={"ports": {}, "tcp_ports": {}, "udp_ports": {}},
+        ), patch("app.cached_probe", return_value={"reachable": True, "latency_ms": 1.0}):
+            personal = admin.get("/api/overview").get_json()["totals"]
+            all_site = admin.get("/api/overview?scope=all").get_json()["totals"]
+        self.assertEqual(personal["monthly_bytes"], 1200)
+        self.assertEqual(personal["today_bytes"], 1200)
+        self.assertEqual(personal["lifetime_bytes"], 1200)
+        self.assertEqual(all_site["monthly_bytes"], 1350)
+        self.assertEqual(all_site["today_bytes"], 1350)
+        self.assertEqual(all_site["total_used_bytes"], 1350)
+        self.assertGreater(all_site["agent_rx_bps"], 0)
+        self.assertGreater(all_site["agent_tx_bps"], 0)
+
+        live = admin.get("/api/admin/overview_live").get_json()
+        self.assertEqual(live["summary"]["total"], human_bytes(1350))
+        self.assertEqual(live["summary"]["today"], human_bytes(1350))
+        self.assertEqual(live["summary"]["win24"], human_bytes(1350))
+        self.assertIn(["admin", 1200], live["share"])
+        self.assertIn(["member", 150], live["share"])
+        nodes_live = admin.get("/api/nodes_live").get_json()["nodes"]
+        self.assertEqual(nodes_live["2"]["down_total"], 200)
+        self.assertEqual(nodes_live["2"]["up_total"], 150)
+        self.assertGreater(nodes_live["2"]["down"], 0)
+        self.assertGreater(nodes_live["2"]["up"], 0)
+
+    def test_agent_installer_auto_installs_dependencies_and_uninstall_keeps_them(self):
+        client = self.web.test_client()
+        installer = client.get("/agent/install.sh").get_data(as_text=True)
+        for needle in ("apt-get", "dnf", "apk", "nftables", "python3-websockets", "python3-pip", "list tables", "ip_forward", "agent-v1.0.2"):
+            self.assertIn(needle, installer)
+        uninstall = client.get("/agent/uninstall.sh").get_data(as_text=True)
+        for needle in ("port-forward.conf", "99-mochi-agent-forward.conf", "nft delete table ip port_forward", "retained", "pkill -x mochi-agent"):
+            self.assertIn(needle, uninstall)
+        for forbidden in ("apt-get remove", "apt-get purge", "dnf remove", "yum remove", "apk del", "pacman -R"):
+            self.assertNotIn(forbidden, uninstall)
 
     def test_admin_can_edit_rule_owner(self):
         admin = self.web.test_client()

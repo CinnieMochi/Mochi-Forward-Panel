@@ -73,7 +73,7 @@ _connection_cache: tuple[float, dict[str, object]] = (
 )
 _probe_cache: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
 
-PANEL_VERSION = "2.0.26"
+PANEL_VERSION = "2.0.27"
 UPDATE_REPO = os.environ.get("PANEL_UPDATE_REPO", "CinnieMochi/Mochi-Forward-Panel")
 UPDATE_ARCHIVE_NAME = "mochi-forward-panel.tar.gz"
 LATEST_RELEASE_TTL = 900.0
@@ -437,6 +437,8 @@ def init_schema(app: Flask) -> None:
                 outbound_bytes INTEGER NOT NULL DEFAULT 0,
                 rx_bytes INTEGER NOT NULL DEFAULT 0,
                 tx_bytes INTEGER NOT NULL DEFAULT 0,
+                raw_inbound_bytes INTEGER NOT NULL DEFAULT 0,
+                raw_outbound_bytes INTEGER NOT NULL DEFAULT 0,
                 UNIQUE(rule_id, owner_id, bucket_at)
             );
             CREATE TABLE IF NOT EXISTS rule_totals (
@@ -632,6 +634,35 @@ def init_schema(app: Flask) -> None:
                 """UPDATE traffic_buckets
                    SET tx_bytes=inbound_bytes+outbound_bytes"""
             )
+        raw_bandwidth_columns_added = False
+        if "raw_inbound_bytes" not in traffic_columns:
+            connection.execute(
+                "ALTER TABLE traffic_buckets ADD COLUMN raw_inbound_bytes INTEGER NOT NULL DEFAULT 0"
+            )
+            raw_bandwidth_columns_added = True
+        if "raw_outbound_bytes" not in traffic_columns:
+            connection.execute(
+                "ALTER TABLE traffic_buckets ADD COLUMN raw_outbound_bytes INTEGER NOT NULL DEFAULT 0"
+            )
+            raw_bandwidth_columns_added = True
+        if raw_bandwidth_columns_added:
+            # Older rows only persisted the billed (multiplier-applied) byte
+            # counts. Reconstruct the raw bandwidth estimate from the current
+            # node multiplier for existing rules; rows without a rule keep the
+            # stored value (multiplier 1 fallback).
+            connection.execute(
+                """UPDATE traffic_buckets
+                   SET raw_inbound_bytes = CAST(ROUND(inbound_bytes / COALESCE(
+                           (SELECT CASE WHEN n.multiplier IS NOT NULL AND n.multiplier > 0 THEN n.multiplier ELSE 1.0 END
+                              FROM forward_rules r JOIN nodes n ON n.id = r.node_id
+                             WHERE r.id = traffic_buckets.rule_id), 1.0)) AS INTEGER),
+                       raw_outbound_bytes = CAST(ROUND(outbound_bytes / COALESCE(
+                           (SELECT CASE WHEN n.multiplier IS NOT NULL AND n.multiplier > 0 THEN n.multiplier ELSE 1.0 END
+                              FROM forward_rules r JOIN nodes n ON n.id = r.node_id
+                             WHERE r.id = traffic_buckets.rule_id), 1.0)) AS INTEGER)
+                   WHERE raw_inbound_bytes = 0 AND raw_outbound_bytes = 0
+                     AND (inbound_bytes <> 0 OR outbound_bytes <> 0)"""
+            )
         # Traffic history must survive rule deletion, and ownership changes
         # within one five-minute bucket must retain separate owner totals.
         traffic_foreign_keys = connection.execute("PRAGMA foreign_key_list(traffic_buckets)").fetchall()
@@ -683,13 +714,25 @@ def init_schema(app: Flask) -> None:
                         if "tx_bytes" in legacy_staging_columns
                         else "inbound_bytes+outbound_bytes"
                     )
+                    legacy_raw_in = (
+                        "raw_inbound_bytes"
+                        if "raw_inbound_bytes" in legacy_staging_columns
+                        else "inbound_bytes"
+                    )
+                    legacy_raw_out = (
+                        "raw_outbound_bytes"
+                        if "raw_outbound_bytes" in legacy_staging_columns
+                        else "outbound_bytes"
+                    )
                     connection.execute(
                         f"""INSERT OR IGNORE INTO traffic_buckets
                             (id, rule_id, owner_id, bucket_at, inbound_bytes,
-                             outbound_bytes, rx_bytes, tx_bytes)
+                             outbound_bytes, rx_bytes, tx_bytes,
+                             raw_inbound_bytes, raw_outbound_bytes)
                             SELECT id, rule_id, owner_id, bucket_at,
                                    inbound_bytes, outbound_bytes,
-                                   {legacy_rx}, {legacy_tx}
+                                   {legacy_rx}, {legacy_tx},
+                                   {legacy_raw_in}, {legacy_raw_out}
                             FROM traffic_buckets_without_rule_fk"""
                     )
                     connection.execute("DROP TABLE traffic_buckets_without_rule_fk")
@@ -704,16 +747,20 @@ def init_schema(app: Flask) -> None:
                            outbound_bytes INTEGER NOT NULL DEFAULT 0,
                            rx_bytes INTEGER NOT NULL DEFAULT 0,
                            tx_bytes INTEGER NOT NULL DEFAULT 0,
+                           raw_inbound_bytes INTEGER NOT NULL DEFAULT 0,
+                           raw_outbound_bytes INTEGER NOT NULL DEFAULT 0,
                            UNIQUE(rule_id, owner_id, bucket_at)
                        )"""
                 )
                 connection.execute(
                     """INSERT INTO traffic_buckets_migration_v2
                            (rule_id, owner_id, bucket_at, inbound_bytes,
-                            outbound_bytes, rx_bytes, tx_bytes)
+                            outbound_bytes, rx_bytes, tx_bytes,
+                            raw_inbound_bytes, raw_outbound_bytes)
                        SELECT rule_id, owner_id, bucket_at,
                                SUM(inbound_bytes), SUM(outbound_bytes),
-                               SUM(rx_bytes), SUM(tx_bytes)
+                               SUM(rx_bytes), SUM(tx_bytes),
+                               SUM(raw_inbound_bytes), SUM(raw_outbound_bytes)
                        FROM traffic_buckets
                        GROUP BY rule_id, owner_id, bucket_at"""
                 )
@@ -1780,14 +1827,95 @@ while [ $# -gt 0 ]; do
   esac
 done
 if [ -z "$PANEL" ] || [ -z "$TOKEN" ]; then echo "usage: mochi-agent.sh --panel URL --token TOKEN" >&2; exit 1; fi
-if ! command -v python3 >/dev/null 2>&1; then echo "python3 is required" >&2; exit 1; fi
-if ! python3 -c "import websockets" >/dev/null 2>&1; then
-  (apt-get update -qq && apt-get install -y -qq python3-websockets) >/dev/null 2>&1 || true
+if [ "$(id -u)" -ne 0 ]; then echo "please run as root (or via sudo)" >&2; exit 1; fi
+log() { echo "[mochi-agent] $*"; }
+find_nft() {
+  command -v nft 2>/dev/null && return 0
+  for _cand in /usr/sbin/nft /sbin/nft /usr/bin/nft /usr/local/sbin/nft /usr/local/bin/nft; do
+    if [ -x "$_cand" ]; then echo "$_cand"; return 0; fi
+  done
+  return 1
+}
+PKG=""
+if command -v apt-get >/dev/null 2>&1; then PKG="apt"
+elif command -v dnf >/dev/null 2>&1; then PKG="dnf"
+elif command -v yum >/dev/null 2>&1; then PKG="yum"
+elif command -v apk >/dev/null 2>&1; then PKG="apk"
+elif command -v pacman >/dev/null 2>&1; then PKG="pacman"
+elif command -v zypper >/dev/null 2>&1; then PKG="zypper"
 fi
-if ! python3 -c "import websockets" >/dev/null 2>&1; then
-  (pip3 install --break-system-packages -q websockets || pip3 install -q websockets) >/dev/null 2>&1 || true
+install_pkgs() {
+  [ "$#" -gt 0 ] || return 0
+  case "$PKG" in
+    apt)
+      DEBIAN_FRONTEND=noninteractive apt-get update -qq || { echo "[mochi-agent] apt-get update failed" >&2; return 1; }
+      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$@" ;;
+    dnf) dnf install -y -q "$@" ;;
+    yum) yum install -y -q "$@" ;;
+    apk) apk add --no-cache "$@" ;;
+    pacman) pacman -Sy --noconfirm --needed "$@" ;;
+    zypper) zypper --non-interactive install -y "$@" ;;
+    *) return 1 ;;
+  esac
+}
+need_pkgs=""
+command -v python3 >/dev/null 2>&1 || need_pkgs="$need_pkgs python3"
+find_nft >/dev/null 2>&1 || need_pkgs="$need_pkgs nftables"
+[ -d /etc/ssl/certs ] || need_pkgs="$need_pkgs ca-certificates"
+if [ -n "$need_pkgs" ]; then
+  log "detected missing dependencies:$need_pkgs"
+  if [ -z "$PKG" ]; then
+    echo "[mochi-agent] unsupported OS/package manager; cannot auto-install:$need_pkgs" >&2
+    exit 1
+  fi
+  log "installing dependencies with $PKG ..."
+  install_pkgs $need_pkgs || { echo "[mochi-agent] dependency installation failed:$need_pkgs" >&2; exit 1; }
 fi
-if ! python3 -c "import websockets" >/dev/null 2>&1; then echo "python websockets module is required" >&2; exit 1; fi
+if ! command -v python3 >/dev/null 2>&1; then echo "[mochi-agent] python3 is still missing after installation" >&2; exit 1; fi
+PYBIN="$(command -v python3)"
+NFT_BIN="$(find_nft || true)"
+if [ -z "$NFT_BIN" ]; then
+  log "nft not found - installing nftables package ..."
+  if [ -z "$PKG" ]; then echo "[mochi-agent] nftables is required and no supported package manager was found" >&2; exit 1; fi
+  install_pkgs nftables || true
+  NFT_BIN="$(find_nft || true)"
+fi
+if [ -z "$NFT_BIN" ]; then echo "[mochi-agent] nftables (nft) installation failed" >&2; exit 1; fi
+if ! "$PYBIN" -c "import websockets" >/dev/null 2>&1; then
+  log "python websockets module missing - installing ..."
+  case "$PKG" in
+    apt) install_pkgs python3-websockets >/dev/null 2>&1 || true ;;
+    apk) install_pkgs py3-websockets >/dev/null 2>&1 || true ;;
+    pacman) install_pkgs python-websockets >/dev/null 2>&1 || true ;;
+    dnf|yum) install_pkgs python3-websockets >/dev/null 2>&1 || true ;;
+    zypper) install_pkgs python3-websockets >/dev/null 2>&1 || true ;;
+  esac
+fi
+if ! "$PYBIN" -c "import websockets" >/dev/null 2>&1; then
+  log "installing websockets with pip ..."
+  if ! "$PYBIN" -m pip --version >/dev/null 2>&1; then
+    case "$PKG" in
+      apt) install_pkgs python3-pip >/dev/null 2>&1 || true ;;
+      dnf|yum) install_pkgs python3-pip >/dev/null 2>&1 || true ;;
+      apk) install_pkgs py3-pip >/dev/null 2>&1 || true ;;
+      pacman) install_pkgs python-pip >/dev/null 2>&1 || true ;;
+      zypper) install_pkgs python3-pip >/dev/null 2>&1 || true ;;
+    esac
+  fi
+  if "$PYBIN" -m pip --version >/dev/null 2>&1; then
+    "$PYBIN" -m pip install --quiet --break-system-packages websockets >/dev/null 2>&1 || "$PYBIN" -m pip install --quiet websockets >/dev/null 2>&1 || true
+  fi
+fi
+if ! "$PYBIN" -c "import websockets" >/dev/null 2>&1; then echo "[mochi-agent] python websockets module installation failed" >&2; exit 1; fi
+log "environment ready: $("$PYBIN" --version 2>&1); nft=$NFT_BIN"
+if [ -w /proc/sys/net/ipv4/ip_forward ]; then
+  if command -v sysctl >/dev/null 2>&1; then sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true; else echo 1 > /proc/sys/net/ipv4/ip_forward 2>/dev/null || true; fi
+  if [ -d /etc/sysctl.d ]; then printf "net.ipv4.ip_forward = 1\n" > /etc/sysctl.d/99-mochi-agent-forward.conf; fi
+fi
+if command -v modprobe >/dev/null 2>&1; then modprobe nf_tables >/dev/null 2>&1 || true; fi
+if ! "$NFT_BIN" list tables >/dev/null 2>&1; then
+  echo "[mochi-agent] warning: nft is installed but kernel netfilter is not usable; forwarding rules may fail to apply" >&2
+fi
 install -d -m 0700 /etc/mochi-agent
 install -d -m 0755 /etc/nftables.d
 umask 077
@@ -1804,7 +1932,7 @@ try:
 except Exception:
     pass
 
-AGENT_VERSION = "agent-v1.0.1"
+AGENT_VERSION = "agent-v1.0.2"
 PANEL = os.environ.get("NFP_PANEL", "").rstrip("/")
 TOKEN = os.environ.get("NFP_TOKEN", "")
 STATE_PATH = "/etc/mochi-agent/state.json"
@@ -1861,7 +1989,10 @@ def _save_state(state):
 
 
 def _nft(args):
-    return subprocess.run([NFT] + args, capture_output=True, text=True)
+    try:
+        return subprocess.run([NFT] + args, capture_output=True, text=True)
+    except OSError as exc:
+        return subprocess.CompletedProcess([NFT] + args, 127, "", str(exc))
 
 
 def apply_desired(payload):
@@ -2115,9 +2246,12 @@ async def run_ws():
                             continue
                         if msg.get("type") == "rules":
                             payload = msg
-                            status = apply_desired(msg)
-                            if status != "unchanged":
-                                print("agent:", status, flush=True)
+                            try:
+                                status = apply_desired(msg)
+                                if status != "unchanged":
+                                    print("agent:", status, flush=True)
+                            except Exception as exc:
+                                print("agent apply error:", exc, flush=True)
                             try:
                                 with open("/etc/mochi-agent/rules.json", "w") as fh:
                                     json.dump(msg.get("rules", []), fh)
@@ -2139,8 +2273,8 @@ async def run_ws():
                         try:
                             body = await asyncio.to_thread(build_report, payload, _address())
                             await ws.send(json.dumps({"type": "report", "data": body}))
-                        except Exception:
-                            break
+                        except Exception as exc:
+                            print("agent report error:", exc, flush=True)
                     tick += 1
                     await asyncio.sleep(1)
         except Exception as exc:
@@ -2157,7 +2291,9 @@ if __name__ == "__main__":
     main()
 PYEOF
 chmod 0755 /usr/local/sbin/mochi-agent.py
-cat > /etc/systemd/system/mochi-agent.service <<UNIT
+UNIT_FILE=/etc/systemd/system/mochi-agent.service
+if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+  cat > "$UNIT_FILE" <<UNIT
 [Unit]
 Description=Mochi Forward Node Agent
 After=network-online.target
@@ -2166,7 +2302,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 EnvironmentFile=/etc/mochi-agent/agent.env
-ExecStart=/usr/bin/python3 /usr/local/sbin/mochi-agent.py
+ExecStart=$PYBIN /usr/local/sbin/mochi-agent.py
 Restart=always
 RestartSec=3
 NoNewPrivileges=true
@@ -2176,10 +2312,20 @@ ReadWritePaths=/etc/mochi-agent /etc/nftables.d
 [Install]
 WantedBy=multi-user.target
 UNIT
-systemctl daemon-reload
-systemctl enable mochi-agent >/dev/null 2>&1 || true
-systemctl restart mochi-agent
-echo "Mochi Forward agent (WS) installed: $(systemctl is-active mochi-agent)"
+  systemctl daemon-reload
+  systemctl enable mochi-agent >/dev/null 2>&1 || true
+  systemctl restart mochi-agent
+  sleep 1
+  echo "Mochi Forward agent (WS) installed: $(systemctl is-active mochi-agent 2>/dev/null || echo unknown)"
+else
+  echo "[mochi-agent] systemd not detected; starting mochi-agent in background (no boot autostart)"
+  if [ -f /run/mochi-agent.pid ]; then kill "$(cat /run/mochi-agent.pid)" 2>/dev/null || true; rm -f /run/mochi-agent.pid; fi
+  for _p in $(pgrep -f '^([^ ]*/)?python3 /usr/local/sbin/mochi-agent.py$' 2>/dev/null || true); do kill "$_p" 2>/dev/null || true; done
+  nohup env NFP_PANEL="$PANEL" NFP_TOKEN="$TOKEN" "$PYBIN" /usr/local/sbin/mochi-agent.py >/var/log/mochi-agent.log 2>&1 &
+  echo $! > /run/mochi-agent.pid
+  sleep 1
+  echo "Mochi Forward agent (WS) started in background: pid $(cat /run/mochi-agent.pid 2>/dev/null || echo unknown)"
+fi
 '''
 
 
@@ -2929,11 +3075,15 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
             "rm -rf /etc/mochi-agent\n"
             "rm -f /etc/nftables.d/port-forward.conf\n"
             "rmdir /etc/nftables.d 2>/dev/null || true\n"
-            "rm -f /tmp/mochi-agent.sh /tmp/mochi-agent-install.log\n"
+            "rm -f /etc/sysctl.d/99-mochi-agent-forward.conf\n"
+            "if [ -f /run/mochi-agent.pid ]; then kill \"$(cat /run/mochi-agent.pid)\" 2>/dev/null || true; rm -f /run/mochi-agent.pid; fi\n"
+            "for _p in $(pgrep -f '^([^ ]*/)?python3 /usr/local/sbin/mochi-agent.py$' 2>/dev/null || true); do kill \"$_p\" 2>/dev/null || true; done\n"
+            "pkill -x mochi-agent 2>/dev/null || true\n"
+            "rm -f /var/log/mochi-agent.log /tmp/mochi-agent.sh /tmp/mochi-agent-install.log\n"
             "systemctl daemon-reload 2>/dev/null || true\n"
             "systemctl reset-failed mochi-agent 2>/dev/null || true\n"
             "nft delete table ip port_forward 2>/dev/null || true\n"
-            "echo 'mochi-agent removed (service, script, config, nft table, temp files cleaned)'\n"
+            "echo 'mochi-agent removed: service, process, script, config, forwarding rules and nft table cleaned; python3/nftables dependencies retained'\n"
         )
         response = app.response_class(script, mimetype="text/x-shellscript")
         response.headers["Cache-Control"] = "no-store"
@@ -2959,8 +3109,10 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         connection.commit()
         base_url = request.host_url.rstrip("/")
         command = (
-            f"curl -fsSL {base_url}/agent/install.sh -o /tmp/mochi-agent.sh && "
-            f"sudo bash /tmp/mochi-agent.sh --panel {base_url} --token {token}"
+            f"(command -v curl >/dev/null 2>&1 && curl -fsSL {base_url}/agent/install.sh -o /tmp/mochi-agent.sh || "
+            f"wget -qO /tmp/mochi-agent.sh {base_url}/agent/install.sh) && "
+            f"(command -v sudo >/dev/null 2>&1 && sudo bash /tmp/mochi-agent.sh --panel {base_url} --token {token} || "
+            f"bash /tmp/mochi-agent.sh --panel {base_url} --token {token})"
         )
         new_id = int(connection.execute("SELECT id FROM nodes WHERE token_hash = ?", (hashlib.sha256(token.encode()).hexdigest(),)).fetchone()[0])
         session["new_node_command"] = command
@@ -3157,18 +3309,20 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
                 else:
                     connection.execute("INSERT INTO rule_totals(listen_port, owner_id, inbound_bytes, outbound_bytes, updated_at) VALUES (?,?,?,?,?)", (port, owner_id, bill_in, bill_out, ts))
                 connection.execute("INSERT INTO node_rule_daily(node_id, listen_port, day, bytes) VALUES (?,?,?,?) ON CONFLICT(node_id, listen_port, day) DO UPDATE SET bytes = bytes + excluded.bytes", (node_id, port, day, int(round((d_out + d_in) * multiplier))))
-                if bill_in or bill_out:
+                if d_in or d_out or bill_in or bill_out:
                     _bucket = now_dt.replace(minute=(now_dt.minute // 5) * 5, second=0, microsecond=0).strftime(UTC_TIME_FORMAT)
                     connection.execute(
                         """INSERT INTO traffic_buckets
-                           (rule_id, owner_id, bucket_at, inbound_bytes, outbound_bytes, rx_bytes, tx_bytes)
-                           VALUES (?, ?, ?, ?, ?, ?, ?)
+                           (rule_id, owner_id, bucket_at, inbound_bytes, outbound_bytes, rx_bytes, tx_bytes, raw_inbound_bytes, raw_outbound_bytes)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                            ON CONFLICT(rule_id, owner_id, bucket_at) DO UPDATE SET
                            inbound_bytes=inbound_bytes+excluded.inbound_bytes,
                            outbound_bytes=outbound_bytes+excluded.outbound_bytes,
                            rx_bytes=rx_bytes+excluded.rx_bytes,
-                           tx_bytes=tx_bytes+excluded.tx_bytes""",
-                        (int(rule["id"]), owner_id, _bucket, bill_in, bill_out, bill_in, bill_out),
+                           tx_bytes=tx_bytes+excluded.tx_bytes,
+                           raw_inbound_bytes=raw_inbound_bytes+excluded.raw_inbound_bytes,
+                           raw_outbound_bytes=raw_outbound_bytes+excluded.raw_outbound_bytes""",
+                        (int(rule["id"]), owner_id, _bucket, bill_in, bill_out, bill_in, bill_out, d_in, d_out),
                     )
         connection.commit()
         return jsonify({"ok": True, "ts": ts})
@@ -4238,10 +4392,17 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
             "substr(t.bucket_at,1,13) || ':00'" if days <= 7 else
             "substr(t.bucket_at,1,10)"
         )
+        if kind == "bandwidth":
+            _raw_fallback = "t.raw_inbound_bytes = 0 AND t.raw_outbound_bytes = 0 AND (t.inbound_bytes <> 0 OR t.outbound_bytes <> 0)"
+            inbound_expr = "SUM(CASE WHEN " + _raw_fallback + " THEN t.inbound_bytes ELSE t.raw_inbound_bytes END)"
+            outbound_expr = "SUM(CASE WHEN " + _raw_fallback + " THEN t.outbound_bytes ELSE t.raw_outbound_bytes END)"
+        else:
+            inbound_expr = "SUM(t.inbound_bytes)"
+            outbound_expr = "SUM(t.outbound_bytes)"
         rows = get_db().execute(
-            f"""SELECT {period_sql} AS period, SUM(t.inbound_bytes) AS inbound,
-                       SUM(t.outbound_bytes) AS outbound,
-                       SUM(t.rx_bytes) AS rx, SUM(t.tx_bytes) AS tx
+            f"""SELECT {period_sql} AS period, {inbound_expr} AS inbound,
+                       {outbound_expr} AS outbound,
+                       {inbound_expr} AS rx, {outbound_expr} AS tx
                 FROM traffic_buckets t WHERE t.bucket_at>=?""" + owner_filter + " GROUP BY period ORDER BY period",
             params,
         ).fetchall()

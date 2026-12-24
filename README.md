@@ -1,6 +1,6 @@
 # Mochi Forward Panel
 
-> 基于 nftables 的端口转发管理面板（**v2.0.26**）—— 多节点 Agent、WebSocket 长连接、实时流量/连接/延迟监控、全站管理与审计、一键安装菜单。
+> 基于 nftables 的端口转发管理面板（**v2.0.27**）—— 多节点 Agent、WebSocket 长连接、实时流量/连接/延迟监控、全站管理与审计、一键安装菜单。
 
 ## 一键安装（GitHub，交互式菜单）
 
@@ -54,9 +54,11 @@
 ## 节点接入（一键安装Agent）
 
 1. 管理员登录面板 → **管理 → 节点管理** → 右上角「接入设置」→ 填写节点名称 → 生成**一键安装命令**（每个节点独立随机 Token，库中只存 SHA-256；命令 10 分钟有效）
-2. 在目标 VPS 的 root 终端执行该命令（curl … /agent/install.sh … && sudo bash … --panel https://你的面板 --token …）
-3. Agent 连接 wss://面板/agent/ws（Authorization: Bearer <token>）并立即发送 heartbeat，面板数秒内显示节点在线；接入面板在节点上线后自动隐藏安装命令
-4. 后续规则的新建/编辑/启停/删除只写数据库，经 WebSocket 0.5 秒内下发节点，Agent 用 nft -c -f 校验后单事务原子应用
+2. 在目标 VPS 的 root 终端执行该命令（自动优先 curl、缺失时回退 wget；有 sudo 用 sudo，否则直接 root 执行）
+3. 安装脚本会自动检测目标机环境与依赖缺失并补齐：识别 apt-get / dnf / yum / apk / pacman / zypper 等包管理器，按需自动安装 python3、nftables、ca-certificates、python3-websockets（或自动安装 pip 后 pip install websockets）；自动开启 net.ipv4.ip_forward 并写入 /etc/sysctl.d/99-mochi-agent-forward.conf；自动检测 systemd，无 systemd 时以 pid 文件方式后台启动。检测/安装完成后才部署 Agent 并启动服务，无需用户手工补环境或依赖
+4. Agent 连接 wss://面板/agent/ws（Authorization: Bearer <token>）并立即发送 heartbeat，面板数秒内显示节点在线；接入面板在节点上线后自动隐藏安装命令
+5. 后续规则的新建/编辑/启停/删除只写数据库，经 WebSocket 0.5 秒内下发节点，Agent 用 nft -c -f 校验后单事务原子应用
+6. Agent v1.0.2 对 nft 缺失/异常做了容错（不会因 nft 调用失败而中断心跳/系统指标上报）；已有节点重新执行一次一键安装命令即可升级到 agent-v1.0.2
 
 ### 一键卸载命令（节点管理 → 一键安装Agent 板块）
 
@@ -64,21 +66,21 @@
       curl -fsSL https://raw.githubusercontent.com/CinnieMochi/Mochi-Forward-Panel/main/install.sh -o /tmp/nfp-install.sh && sudo bash /tmp/nfp-install.sh --uninstall --yes --purge
   停止并删除 mochi-forward-panel / mochi-forward-ws 服务与单元、Caddy 站点配置与日志、nftables 转发表与 /etc/nftables.d/port-forward.conf、/etc/sysctl.d/99-nft-forward.conf、环境文件、/opt/mochi-forward-panel、/var/lib/mochi-forward-panel 及安装过程中产生的备份文件
 - **② 节点 Agent 卸载命令**（在节点机 root 执行，自包含、不依赖面板在线）：
-      sudo bash -c 'systemctl disable --now mochi-agent 2>/dev/null || true; rm -f /etc/systemd/system/mochi-agent.service /usr/local/sbin/mochi-agent.py /etc/nftables.d/port-forward.conf /tmp/mochi-agent.sh; rm -rf /etc/mochi-agent; rmdir /etc/nftables.d 2>/dev/null || true; systemctl daemon-reload 2>/dev/null || true; systemctl reset-failed mochi-agent 2>/dev/null || true; nft delete table ip port_forward 2>/dev/null || true; echo mochi-agent-removed'
-  清除 mochi-agent.service、/usr/local/sbin/mochi-agent.py、/etc/mochi-agent/、/etc/nftables.d/port-forward.conf、nft 表 ip port_forward 与 /tmp/mochi-agent.sh（/agent/uninstall.sh 接口同步更新为相同清理逻辑）
+      sudo bash -c 'systemctl disable --now mochi-agent 2>/dev/null || true; rm -f /etc/systemd/system/mochi-agent.service /usr/local/sbin/mochi-agent.py /etc/nftables.d/port-forward.conf /etc/sysctl.d/99-mochi-agent-forward.conf /tmp/mochi-agent.sh /var/log/mochi-agent.log; rm -rf /etc/mochi-agent; rmdir /etc/nftables.d 2>/dev/null || true; if [ -f /run/mochi-agent.pid ]; then kill "$(cat /run/mochi-agent.pid)" 2>/dev/null || true; rm -f /run/mochi-agent.pid; fi; pkill -x mochi-agent 2>/dev/null || true; systemctl daemon-reload 2>/dev/null || true; systemctl reset-failed mochi-agent 2>/dev/null || true; nft delete table ip port_forward 2>/dev/null || true; echo mochi-agent-removed-deps-retained'
+  停止并删除 mochi-agent 服务、进程、/usr/local/sbin/mochi-agent.py、/etc/mochi-agent/、/etc/nftables.d/port-forward.conf、/etc/sysctl.d/99-mochi-agent-forward.conf、nft 表 ip port_forward、pid/日志与临时文件；**保留 python3、nftables 等系统依赖包**，不执行 apt/dnf/apk 卸载，避免影响本机其他程序（/agent/uninstall.sh 接口同步更新为相同清理逻辑）
 
 ### 节点 Agent 版本规则
 
-- Agent 版本从 **agent-v1.0.1** 开始（top 进程名 mochi-agent；ps aux 完整命令行仍为 /usr/bin/python3 /usr/local/sbin/mochi-agent.py）
+- Agent 版本当前为 **agent-v1.0.2**（从 agent-v1.0.1 起）（top 进程名 mochi-agent；ps aux 完整命令行仍为 /usr/bin/python3 /usr/local/sbin/mochi-agent.py）
 - **只有更新内容涉及 Agent 脚本时才递增 Agent 版本**；仅面板/界面/统计逻辑改动不改 Agent 版本
-- 面板版本独立维护（当前 **v2.0.26**）
+- 面板版本独立维护（当前 **v2.0.27**）
 
 ## 架构
 
     浏览器 ──HTTPS──▶ Caddy ──┬─▶ 127.0.0.1:8108  Flask 面板 (gunicorn: mochi-forward-panel)
                                └─ /agent/ws ─▶ 127.0.0.1:8109  ws_agent.py (mochi-forward-ws)
                                                           ▲
-    节点机 mochi-agent (agent-v1.0.1) ── WSS 443 (Bearer token) ┘
+    节点机 mochi-agent (agent-v1.0.2) ── WSS 443 (Bearer token) ┘
        · 每秒 report：规则延迟探测、nft 计数、连接数、系统指标
        · 每 10 秒 heartbeat：hostname、公网地址、Agent 版本、内核/负载等
        · 收到 rules 帧 → nft -c -f 校验 → 单事务原子应用
@@ -100,8 +102,11 @@
 
 ### 流量与统计口径
 
-- **计费倍率**：节点管理里配置的「流量倍率」（nodes.multiplier，0.01–100，默认 1.0）；节点规则流量按 round(增量 × 倍率) 计入 rule_totals、traffic_buckets、node_rule_daily 与节点永久累计
+- **计费倍率**：节点管理里配置的「流量倍率」（nodes.multiplier，0.01–100，默认 1.0）。Agent 上报时按 round(增量 × 节点倍率) 计入 rule_totals、traffic_buckets 的 inbound_bytes/outbound_bytes、node_rule_daily 与 node_traffic_totals；同时把未乘倍率的原始增量写入 traffic_buckets.raw_inbound_bytes / raw_outbound_bytes。倍率变更只影响变更后的新增流量，历史已入库字节不追溯重算
+- **所有流量类数据按倍率计费**：用户扣量、本期已用、可用/剩余、流量包消耗、累计已用、今日流量/今日累计、近 24 小时/7 天/30 天流量、全站累计流量、用户累计流量分布、流量统计页所有卡片/图表/表格（个人与全站）、规则累计上下行、节点永久累计，均使用乘过倍率的计费字节，个人与全站口径一致
 - **流量扣除 / 配额**：monthly_usage = 本计费周期内 traffic_buckets 的 inbound + outbound（与「流量统计」表格同源同口径）；usage ≥ 配额 + 本周期有效流量包 时 2 秒内自动暂停该用户在所有节点上的规则转发；流量包到期自动失效不再计入，续期/删除后自动恢复
+- **带宽记录无倍率真实展示**：带宽记录页的历史图表/表格（24 小时 5 分钟桶、7 天小时桶、30/60 天日桶）、实时下行/上行指标与实时曲线、全站带宽记录与全站概览 rx/tx、节点管理/可用节点卡片实时 ↑/↓ 速率、节点详情网卡接收/发送、可用节点顶部实时吞吐，全部使用未乘倍率的原始字节/速率；仅归档带宽用 raw_inbound_bytes / raw_outbound_bytes（旧数据迁移时按当前节点倍率反推原始值，无法确知的旧数据保留原值）
+- **实时连接不受倍率影响**：TCP/UDP 连接数、活跃规则 Top 5、连接明细始终是实际连接个数
 - **今日流量**：按面板时区（默认 Asia/Shanghai，UTC+8）的 00:00–24:00 统计（内部换算为 UTC 区间查询 buckets）
 - **上一整点下行/上行**：上一个完整整点小时（[当前整点−1h, 当前整点)）的 buckets 计费字节；个人页面只统计本人，scope=all 全站页才统计全站
 - **节点永久累计**：node_traffic_totals(node_id, inbound_bytes[下行], outbound_bytes[上行])，每次 Agent 上报累加计费字节；**不随规则新增/删除、规则改归属用户或端口、流量周期重置、跨天跨月而重置**，只有删除节点时清除。可用节点与节点管理的「↑ 上行累计 / ↓ 下行累计」分别显示两个方向的永久累计，并每秒实时刷新
@@ -161,6 +166,7 @@
 
 ## 版本记录
 
+- **v2.0.27**：节点一键安装Agent真正一键化——自动识别包管理器并补齐 python3 / nftables / python3-websockets（或 pip 安装）/ ca-certificates、自动开启 ip_forward 并写入 sysctl、自动检测 systemd（无 systemd 回退后台启动）、安装命令支持 curl/wget 与 sudo 回退；Agent 升级 agent-v1.0.2（nft 缺失/异常不再中断心跳与系统指标上报，receiver/report 异常容错）；节点 Agent 卸载保留 python3/nftables 等依赖，仅清理服务/进程/程序/配置/转发规则/nft 表/sysctl/pid/日志；流量统计与计费字段继续按节点倍率计算（个人与全站一致）；traffic_buckets 新增 raw_inbound_bytes/raw_outbound_bytes，带宽记录（历史图表/表格、实时带宽、网卡收发、节点实时速率）全部改为无倍率真实值，带宽与流量统计彻底分离
 - **v2.0.26**：全站概览与管理分析页全量实时化与全站口径修正——修复 base.html 侧栏与页面模板变量 kind 冲突导致管理端全站分析页（带宽记录/流量统计/实时连接）渲染为空种类、指标卡与历史图表错误的问题；修复历史图表接口 URL 拼接错误（原以 ?scope=all?kind=... 方式拼接，导致管理员访问时退回个人数据且带宽 24 小时误用小时桶）；全站带宽 24 小时恢复与个人一致的 5 分钟桶（interval 300 秒）；近 24 小时 / 7 天 / 30 天流量、全站累计流量、用户累计流量分布（含真实占比与「其他用户」聚合）每秒实时刷新；实时连接「活跃规则 Top 5」每秒重新排序刷新；用户表「累计流量」改为实时；历史图表/表格每 3 秒自动刷新并保留分页；新增 traffic_buckets(bucket_at) 索引
 - **v2.0.25**：可用节点「规则限制」仅显示当前登录用户自己的最多规则数且不带单位（纯数字，不限时显示不限）；节点管理右上角原「接入设置」改为视图切换按钮——处于一键安装Agent 时红色显示「切换至卸载」，处于一键卸载命令 时蓝色显示「切换至安装」，卸载视图隐藏接入设置；两个视图共用同一标题样式与图标位（安装为地球图标、卸载为垃圾桶图标），排版与底部说明统一
 - **v2.0.24**：概览页「可用流量合计 / 当前周期剩余 / 已叠加流量包 / 累计已用」、周期环百分比与本期剩余/总额、规则用量（条数/进度/还可创建）改为每秒随 /api/overview 实时刷新；可用节点「端口限制」改为「规则限制」显示当前用户策略中的最多规则数；「我的流量包」与概览流量包卡片实时刷新已用/剩余/状态；节点管理「一键安装Agent」板块新增两条一键卸载命令（① 面板卸载：--uninstall --yes --purge 清理服务/Caddy/nft/环境文件/数据/备份；② 节点 Agent 卸载：自包含内联命令，不依赖面板，清除服务/程序/配置/nft 表/临时文件）；/agent/uninstall.sh 同步增强清理 /etc/nftables.d/port-forward.conf 等残留
