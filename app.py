@@ -73,7 +73,7 @@ _connection_cache: tuple[float, dict[str, object]] = (
 )
 _probe_cache: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
 
-PANEL_VERSION = "2.0.28"
+PANEL_VERSION = "2.0.29"
 AGENT_VERSION = "agent-v1.0.3"
 AGENT_REMOTE_UPDATE_MIN = (1, 0, 3)
 PANEL_UNINSTALL_COMMAND = "curl -fsSL https://raw.githubusercontent.com/CinnieMochi/Mochi-Forward-Panel/main/install.sh -o /tmp/nfp-install.sh && sudo bash /tmp/nfp-install.sh --uninstall --yes --purge"

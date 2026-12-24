@@ -1,6 +1,6 @@
 # Mochi Forward Panel
 
-> 基于 nftables 的端口转发管理面板（**v2.0.28**）—— 多节点 Agent、WebSocket 长连接、实时流量/连接/延迟监控、全站管理与审计、一键安装菜单。
+> 基于 nftables 的端口转发管理面板（**v2.0.29**）—— 多节点 Agent、WebSocket 长连接、实时流量/连接/延迟监控、全站管理与审计、一键安装菜单。
 
 ## 一键安装（GitHub，交互式菜单）
 
@@ -74,7 +74,7 @@
 
 - Agent 版本当前为 **agent-v1.0.3**（从 agent-v1.0.1 起）（top 进程名 mochi-agent；ps aux 完整命令行仍为 /usr/bin/python3 /usr/local/sbin/mochi-agent.py）
 - **只有更新内容涉及 Agent 脚本时才递增 Agent 版本**；仅面板/界面/统计逻辑改动不改 Agent 版本
-- 面板版本独立维护（当前 **v2.0.28**）
+- 面板版本独立维护（当前 **v2.0.29**）
 
 ## 架构
 
@@ -167,6 +167,7 @@
 
 ## 版本记录
 
+- **v2.0.29**：节点管理卡片 TCP/UDP 指标在 Agent 上报环境不支持（null）时初始渲染显示 — 而非 None，与实时轮询的 — 展示保持一致
 - **v2.0.28**：Agent 安装/运行时多环境适配——安装脚本识别 os-release/包管理器/虚拟化/init（systemd、OpenRC、SysV、无 init），Python 3.8+ 版本选择与 pip websockets<14 回退，写 platform.json；Agent v1.0.3 支持 cgroup v2 CPU/内存口径、conntrack 不可读上报 null、IPv4/IPv6+域名延迟探测、Python 3.8 兼容（run_in_executor）；节点管理新增「Agent更新」图标与检测/确认更新弹窗，后端新增 /admin/nodes/<id>/agent-check 与 /admin/nodes/<id>/agent-update（admin+CSRF+在线校验+审计），经 ws_agent 下发 agent_update，节点通过 systemd-run/后台执行一键安装脚本自更新，心跳上报新版本后自动完成；修复节点 Agent 卸载命令 data-copy 属性未转义导致复制按钮文本泄漏/复制截断的 HTML 转义 bug（改为 Jinja 变量自动转义）
 - **v2.0.27**：节点一键安装Agent真正一键化——自动识别包管理器并补齐 python3 / nftables / python3-websockets（或 pip 安装）/ ca-certificates、自动开启 ip_forward 并写入 sysctl、自动检测 systemd（无 systemd 回退后台启动）、安装命令支持 curl/wget 与 sudo 回退；Agent 升级 agent-v1.0.2（nft 缺失/异常不再中断心跳与系统指标上报，receiver/report 异常容错）；节点 Agent 卸载保留 python3/nftables 等依赖，仅清理服务/进程/程序/配置/转发规则/nft 表/sysctl/pid/日志；流量统计与计费字段继续按节点倍率计算（个人与全站一致）；traffic_buckets 新增 raw_inbound_bytes/raw_outbound_bytes，带宽记录（历史图表/表格、实时带宽、网卡收发、节点实时速率）全部改为无倍率真实值，带宽与流量统计彻底分离
 - **v2.0.26**：全站概览与管理分析页全量实时化与全站口径修正——修复 base.html 侧栏与页面模板变量 kind 冲突导致管理端全站分析页（带宽记录/流量统计/实时连接）渲染为空种类、指标卡与历史图表错误的问题；修复历史图表接口 URL 拼接错误（原以 ?scope=all?kind=... 方式拼接，导致管理员访问时退回个人数据且带宽 24 小时误用小时桶）；全站带宽 24 小时恢复与个人一致的 5 分钟桶（interval 300 秒）；近 24 小时 / 7 天 / 30 天流量、全站累计流量、用户累计流量分布（含真实占比与「其他用户」聚合）每秒实时刷新；实时连接「活跃规则 Top 5」每秒重新排序刷新；用户表「累计流量」改为实时；历史图表/表格每 3 秒自动刷新并保留分页；新增 traffic_buckets(bucket_at) 索引
