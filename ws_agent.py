@@ -64,8 +64,9 @@ async def handler(ws):
         return
     loop = asyncio.get_running_loop()
     last_sha = ""
+    last_update_key = ""
     async def pump():
-        nonlocal last_sha
+        nonlocal last_sha, last_update_key
         while True:
             try:
                 payload = await loop.run_in_executor(None, lambda: _call("/api/agent/rules", token, None, "GET"))
@@ -73,6 +74,13 @@ async def handler(ws):
                 if sha != last_sha:
                     last_sha = sha
                     await ws.send(json.dumps({"type": "rules", "nft": payload.get("nft", ""), "nft_sha256": sha, "rules": payload.get("rules", []), "nft_error": payload.get("nft_error", "")}))
+                upd = payload.get("agent_update")
+                upd_key = json.dumps(upd, sort_keys=True, ensure_ascii=False) if upd else ""
+                if not upd_key:
+                    last_update_key = ""
+                elif upd_key != last_update_key:
+                    await ws.send(json.dumps({"type": "agent_update", "data": upd}))
+                    last_update_key = upd_key
             except Exception:
                 pass
             await asyncio.sleep(0.5)

@@ -1385,3 +1385,114 @@
   applyView(view);
   toggle.addEventListener("click", () => applyView(view === "uninstall" ? "install" : "uninstall"));
 })();
+
+// --- node management: Agent update check & one-click update ---
+(() => {
+  const csrf = () => (document.querySelector('input[name="csrf_token"]') || {}).value || "";
+  const timers = new Map();
+  const setText = (dlg, name, text) => { const el = dlg.querySelector('[data-au-' + name + ']'); if (el) el.textContent = text; };
+  const setHint = (dlg, text, cls) => { const el = dlg.querySelector("[data-au-hint]"); if (!el) return; el.textContent = text; el.className = "agent-update-hint" + (cls ? " " + cls : ""); };
+  const render = (dlg, info) => {
+    setText(dlg, "current", info.current || "未知");
+    setText(dlg, "latest", info.latest || "");
+    setText(dlg, "state", info.online ? "在线" : "离线");
+    const confirm = dlg.querySelector("[data-au-confirm]");
+    let status = "已是最新版本";
+    if (info.updating) status = "更新中…";
+    else if (info.update_available && info.online && info.remote_supported === false) status = "需重新安装升级";
+    else if (info.update_available && info.online) status = "发现新版本";
+    else if (info.update_available && !info.online) status = "节点离线";
+    setText(dlg, "status", status);
+    if (confirm) {
+      confirm.hidden = !(info.update_available && info.online && !info.updating && info.remote_supported !== false);
+      confirm.textContent = "确认更新到 " + (info.latest || "最新版本");
+    }
+    let hint = "", cls = "";
+    if (info.updating) {
+      if (info.elapsed > 35) { hint = "更新指令已下发 " + info.elapsed + " 秒，节点仍未上报新版本。请在节点上重新执行一键安装命令升级到最新版本。"; cls = "is-warn"; }
+      else { hint = "已下发更新指令，节点正在自动下载安装脚本并重启 Agent，通常 5~30 秒完成。"; }
+    } else if (!info.update_available) {
+      hint = info.current && info.current !== "未知" ? "当前 Agent 已是最新版本，无需更新。" : "尚未获取到 Agent 版本，请确认节点已安装并上线。";
+      cls = "is-ok";
+    } else if (!info.online) {
+      hint = "节点当前离线，无法下发远程更新。请使节点上线后重试，或在节点上重新执行一键安装命令。";
+      cls = "is-error";
+    } else if (info.remote_supported === false) {
+      hint = "当前 Agent 版本过旧（" + info.current + "），不支持远程自动更新。请在节点上重新执行一键安装命令升级到 " + info.latest + "，之后即可使用面板一键更新。";
+      cls = "is-warn";
+    } else {
+      hint = "发现新版本 " + info.latest + "（当前 " + info.current + "）。点击「确认更新」后节点将自动下载安装脚本并重启 Agent，期间规则转发可能短暂重连。";
+    }
+    setHint(dlg, hint, cls);
+  };
+  async function check(id, dlg, silent) {
+    try {
+      const res = await fetch(`/admin/nodes/${id}/agent-check`, { headers: { Accept: "application/json" } });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const info = await res.json();
+      render(dlg, info);
+      return info;
+    } catch (e) {
+      if (!silent) setHint(dlg, "检测失败，请检查网络后重试。", "is-error");
+      return null;
+    }
+  }
+  const stopPolling = (id) => { const t = timers.get(id); if (t) { clearInterval(t); timers.delete(id); } };
+  function startPolling(id, dlg) {
+    stopPolling(id);
+    const started = Date.now();
+    const timer = setInterval(async () => {
+      const info = await check(id, dlg, true);
+      if (!info) return;
+      if (!info.update_available && info.online) {
+        stopPolling(id);
+        setHint(dlg, "Agent 已成功更新到 " + (info.latest || "最新版本") + "，节点已重新上线。", "is-ok");
+        return;
+      }
+      if (Date.now() - started > 120000) {
+        stopPolling(id);
+        setHint(dlg, "更新超时：节点尚未上报最新版本。旧版 Agent（v1.0.1/v1.0.2）不支持远程自动更新，请在节点上重新执行一键安装命令升级到最新版本。", "is-error");
+      }
+    }, 1500);
+    timers.set(id, timer);
+  }
+  document.querySelectorAll("[data-agent-update]").forEach((btn) => {
+    const id = btn.dataset.agentUpdate;
+    const dlg = document.getElementById("node-agent-update-" + id);
+    if (!dlg) return;
+    dlg.addEventListener("close", () => stopPolling(id));
+    btn.addEventListener("click", () => {
+      stopPolling(id);
+      const confirm = dlg.querySelector("[data-au-confirm]");
+      if (confirm) confirm.hidden = true;
+      setText(dlg, "current", "—");
+      setText(dlg, "state", "—");
+      setText(dlg, "status", "正在检测…");
+      setHint(dlg, "正在检测节点 Agent 版本...", "");
+      check(id, dlg);
+    });
+    const recheck = dlg.querySelector("[data-au-recheck]");
+    if (recheck) recheck.addEventListener("click", () => { stopPolling(id); setHint(dlg, "正在重新检测...", ""); check(id, dlg); });
+    const confirmBtn = dlg.querySelector("[data-au-confirm]");
+    if (confirmBtn) confirmBtn.addEventListener("click", async () => {
+      confirmBtn.disabled = true;
+      setHint(dlg, "正在下发 Agent 更新指令...", "");
+      try {
+        const res = await fetch(`/admin/nodes/${id}/agent-update`, { method: "POST", headers: { Accept: "application/json", "X-CSRF-Token": csrf() } });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.ok === false) {
+          setHint(dlg, data.error || "更新指令下发失败，请稍后重试。", "is-error");
+          if (res.status === 409) check(id, dlg, true);
+        } else {
+          setHint(dlg, data.message || "已下发 Agent 更新指令。", data.status === "completed" ? "is-ok" : "");
+          const info = await check(id, dlg, true);
+          if (info && info.update_available) startPolling(id, dlg);
+        }
+      } catch (e) {
+        setHint(dlg, "更新指令下发失败，请检查网络后重试。", "is-error");
+      } finally {
+        confirmBtn.disabled = false;
+      }
+    });
+  });
+})();

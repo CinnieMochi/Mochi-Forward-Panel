@@ -21,6 +21,7 @@ os.environ.setdefault("PANEL_POLICY_SCHEDULER", "0")
 os.environ.setdefault("PANEL_DATA_DIR", tempfile.mkdtemp(prefix="security-import-"))
 
 from app import (
+    AGENT_VERSION,
     create_app,
     desired_pause_reason,
     desired_rule_pause_reason,
@@ -1290,13 +1291,113 @@ class SecurityRegressionTests(unittest.TestCase):
     def test_agent_installer_auto_installs_dependencies_and_uninstall_keeps_them(self):
         client = self.web.test_client()
         installer = client.get("/agent/install.sh").get_data(as_text=True)
-        for needle in ("apt-get", "dnf", "apk", "nftables", "python3-websockets", "python3-pip", "list tables", "ip_forward", "agent-v1.0.2"):
+        for needle in (
+            "apt-get", "dnf", "yum", "apk", "pacman", "zypper", "nftables",
+            "python3-websockets", "python3-pip", "list tables", "ip_forward",
+            f'AGENT_VERSION = "{AGENT_VERSION}"', "agent-v1.0.3", "pick_python",
+            "Python 3.8+", "platform.json", "os-release", "openrc", "sysv",
+            "/etc/init.d/mochi-agent", "_cgroup_metrics", "_conntrack_counts",
+            "_schedule_agent_update", 'msg.get("type") == "agent_update"',
+            "run_in_executor",
+        ):
             self.assertIn(needle, installer)
+        self.assertNotIn("asyncio.to_thread", installer)
         uninstall = client.get("/agent/uninstall.sh").get_data(as_text=True)
-        for needle in ("port-forward.conf", "99-mochi-agent-forward.conf", "nft delete table ip port_forward", "retained", "pkill -x mochi-agent"):
+        for needle in ("port-forward.conf", "99-mochi-agent-forward.conf", "nft delete table ip port_forward", "retained", "pkill -x mochi-agent", "/etc/init.d/mochi-agent", "rc-update del"):
             self.assertIn(needle, uninstall)
         for forbidden in ("apt-get remove", "apt-get purge", "dnf remove", "yum remove", "apk del", "pacman -R"):
             self.assertNotIn(forbidden, uninstall)
+        ws_text = (Path(__file__).resolve().parent.parent / "ws_agent.py").read_text(encoding="utf-8")
+        self.assertIn('"agent_update"', ws_text)
+        self.assertIn("last_update_key", ws_text)
+
+    def test_agent_update_check_trigger_and_heartbeat_completion(self):
+        admin = self.web.test_client()
+        member_client = self.web.test_client()
+        self.login(admin, "admin", "PreviewOnly!2026")
+        self.login(member_client, "member", "MemberPass!2026")
+        connection = sqlite3.connect(self.web.config["DATABASE"])
+        try:
+            stamp = now()
+            token = "agent-update-token"
+            connection.execute(
+                "INSERT INTO nodes (id, name, token_hash, status, created_at, last_seen, agent_version) VALUES (1, 'node-current', ?, 'online', ?, ?, 'agent-v1.0.3')",
+                (hashlib.sha256(token.encode()).hexdigest(), stamp, stamp),
+            )
+            connection.execute(
+                "INSERT INTO nodes (id, name, token_hash, status, created_at, last_seen, agent_version) VALUES (2, 'node-offline', ?, 'offline', ?, '', 'agent-v1.0.2')",
+                (hashlib.sha256(b"offline-token").hexdigest(), stamp),
+            )
+            connection.execute(
+                "INSERT INTO nodes (id, name, token_hash, status, created_at, last_seen, agent_version) VALUES (3, 'node-legacy', ?, 'online', ?, ?, 'agent-v1.0.2')",
+                (hashlib.sha256(b"legacy-token").hexdigest(), stamp, stamp),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+        self.assertEqual(member_client.get("/admin/nodes/1/agent-check").status_code, 403)
+        self.assertEqual(member_client.post("/admin/nodes/1/agent-update").status_code, 403)
+        with patch("app.AGENT_VERSION", "agent-v1.0.4"):
+            check = admin.get("/admin/nodes/1/agent-check").get_json()
+            self.assertEqual(check["current"], "agent-v1.0.3")
+            self.assertEqual(check["latest"], "agent-v1.0.4")
+            self.assertTrue(check["update_available"])
+            self.assertTrue(check["remote_supported"])
+            self.assertTrue(check["online"])
+            self.assertFalse(check["updating"])
+            self.assertEqual(check["status"], "idle")
+            self.assertEqual(admin.post("/admin/nodes/1/agent-update").status_code, 400)
+            csrf = csrf_token(admin.get("/admin/nodes"))
+            updated = admin.post("/admin/nodes/1/agent-update", headers={"X-CSRF-Token": csrf})
+            self.assertEqual(updated.status_code, 200)
+            body = updated.get_json()
+            self.assertTrue(body["ok"])
+            self.assertEqual(body["status"], "pending")
+            self.assertEqual(body["latest"], "agent-v1.0.4")
+            check2 = admin.get("/admin/nodes/1/agent-check").get_json()
+            self.assertTrue(check2["updating"])
+            self.assertEqual(check2["status"], "pending")
+            rules = admin.get("/api/agent/rules", headers={"X-Node-Token": token}).get_json()
+            self.assertEqual(rules["agent_update"]["version"], "agent-v1.0.4")
+            self.assertIn("requested_at", rules["agent_update"])
+            old_hb = admin.post("/api/agent/heartbeat", headers={"X-Node-Token": token}, json={"hostname": "h", "address": "10.0.0.1", "agent_version": "agent-v1.0.3", "info": {}})
+            self.assertEqual(old_hb.status_code, 200)
+            self.assertTrue(admin.get("/admin/nodes/1/agent-check").get_json()["updating"])
+            new_hb = admin.post("/api/agent/heartbeat", headers={"X-Node-Token": token}, json={"hostname": "h", "address": "10.0.0.1", "agent_version": "agent-v1.0.4", "info": {}})
+            self.assertEqual(new_hb.status_code, 200)
+            check3 = admin.get("/admin/nodes/1/agent-check").get_json()
+            self.assertFalse(check3["update_available"])
+            self.assertFalse(check3["updating"])
+            self.assertEqual(check3["current"], "agent-v1.0.4")
+            self.assertEqual(check3["status"], "completed")
+            self.assertIsNone(admin.get("/api/agent/rules", headers={"X-Node-Token": token}).get_json()["agent_update"])
+            # Offline node rejects trigger with 409.
+            offline = admin.post("/admin/nodes/2/agent-update", headers={"X-CSRF-Token": csrf})
+            self.assertEqual(offline.status_code, 409)
+            self.assertFalse(offline.get_json()["ok"])
+            offline_check = admin.get("/admin/nodes/2/agent-check").get_json()
+            self.assertFalse(offline_check["online"])
+            self.assertFalse(offline_check["remote_supported"])
+            # Legacy Agent (< v1.0.3) lacks the agent_update handler: reject remote update with guidance.
+            legacy_check = admin.get("/admin/nodes/3/agent-check").get_json()
+            self.assertFalse(legacy_check["remote_supported"])
+            self.assertTrue(legacy_check["online"])
+            legacy = admin.post("/admin/nodes/3/agent-update", headers={"X-CSRF-Token": csrf})
+            self.assertEqual(legacy.status_code, 409)
+            self.assertIn("不支持远程自动更新", legacy.get_json()["error"])
+        # Template hooks: Agent update button between detail & edit; dialogs & escaped uninstall copy attribute.
+        html = admin.get("/admin/nodes").get_data(as_text=True)
+        idx_detail = html.index('title="查看详情"')
+        idx_agent = html.index('title="Agent更新"')
+        idx_edit = html.index('title="编辑节点"')
+        self.assertLess(idx_detail, idx_agent)
+        self.assertLess(idx_agent, idx_edit)
+        self.assertIn('id="node-agent-update-1"', html)
+        self.assertIn("data-au-confirm", html)
+        self.assertIn('data-au-latest>' + AGENT_VERSION + '<', html)
+        self.assertIn('id="agent-uninstall-cmd">sudo bash -c', html)
+        self.assertIn("mochi-agent-removed-deps-retained", html)
+        self.assertIn("kill &#34;$(cat /run/mochi-agent.pid)&#34;", html)
 
     def test_admin_can_edit_rule_owner(self):
         admin = self.web.test_client()

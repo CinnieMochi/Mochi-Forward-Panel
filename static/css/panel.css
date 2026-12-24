@@ -1311,3 +1311,14 @@ html[data-theme="dark"] .access-view-toggle.is-uninstall{background:#b6232b;bord
 html[data-theme="dark"] .access-view-toggle.is-uninstall:hover{background:#9b1c23}
 html[data-theme="dark"] .access-view-toggle.is-install{background:#2563eb;border-color:#2563eb;color:#fff}
 html[data-theme="dark"] .access-head__ico[hidden]{display:none}
+
+/* ===== v2.0.28: Agent update dialog & env hints ===== */
+.agent-update-hint{font-size:12.5px;line-height:1.65;color:#86909c;margin:10px 0 0}
+.agent-update-hint.is-ok{color:#16a765}
+.agent-update-hint.is-warn{color:#d97706}
+.agent-update-hint.is-error{color:#e5484d}
+.dialog-actions [hidden]{display:none!important}
+html[data-theme="dark"] .agent-update-hint{color:#9aa4b2}
+html[data-theme="dark"] .agent-update-hint.is-ok{color:#3fb950}
+html[data-theme="dark"] .agent-update-hint.is-warn{color:#d29922}
+html[data-theme="dark"] .agent-update-hint.is-error{color:#f85149}

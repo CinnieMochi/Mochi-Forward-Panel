@@ -73,7 +73,17 @@ _connection_cache: tuple[float, dict[str, object]] = (
 )
 _probe_cache: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
 
-PANEL_VERSION = "2.0.27"
+PANEL_VERSION = "2.0.28"
+AGENT_VERSION = "agent-v1.0.3"
+AGENT_REMOTE_UPDATE_MIN = (1, 0, 3)
+PANEL_UNINSTALL_COMMAND = "curl -fsSL https://raw.githubusercontent.com/CinnieMochi/Mochi-Forward-Panel/main/install.sh -o /tmp/nfp-install.sh && sudo bash /tmp/nfp-install.sh --uninstall --yes --purge"
+AGENT_UNINSTALL_COMMAND = """sudo bash -c 'systemctl disable --now mochi-agent 2>/dev/null || true; command -v rc-service >/dev/null 2>&1 && rc-service mochi-agent stop 2>/dev/null || true; rm -f /etc/systemd/system/mochi-agent.service /etc/init.d/mochi-agent /usr/local/sbin/mochi-agent.py /etc/nftables.d/port-forward.conf /etc/sysctl.d/99-mochi-agent-forward.conf /tmp/mochi-agent.sh /tmp/mochi-agent-update.sh /var/log/mochi-agent.log; rm -rf /etc/mochi-agent; rmdir /etc/nftables.d 2>/dev/null || true; if [ -f /run/mochi-agent.pid ]; then kill "$(cat /run/mochi-agent.pid)" 2>/dev/null || true; rm -f /run/mochi-agent.pid; fi; pkill -x mochi-agent 2>/dev/null || true; command -v rc-update >/dev/null 2>&1 && rc-update del mochi-agent >/dev/null 2>&1 || true; command -v update-rc.d >/dev/null 2>&1 && update-rc.d -f mochi-agent remove >/dev/null 2>&1 || true; systemctl daemon-reload 2>/dev/null || true; systemctl reset-failed mochi-agent 2>/dev/null || true; nft delete table ip port_forward 2>/dev/null || true; echo mochi-agent-removed-deps-retained'"""
+
+def agent_version_tuple(value: Any) -> tuple[int, int, int]:
+    match = re.match(r"^agent-v(\d+)\.(\d+)\.(\d+)", str(value or ""))
+    if not match:
+        return (0, 0, 0)
+    return (int(match.group(1)), int(match.group(2)), int(match.group(3)))
 UPDATE_REPO = os.environ.get("PANEL_UPDATE_REPO", "CinnieMochi/Mochi-Forward-Panel")
 UPDATE_ARCHIVE_NAME = "mochi-forward-panel.tar.gz"
 LATEST_RELEASE_TTL = 900.0
@@ -483,6 +493,15 @@ def init_schema(app: Flask) -> None:
             CREATE TABLE IF NOT EXISTS schema_migrations (
                 name TEXT PRIMARY KEY,
                 applied_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS node_agent_updates (
+                node_id INTEGER PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
+                target_version TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                requested_at TEXT NOT NULL,
+                requested_by INTEGER,
+                sent_at TEXT NOT NULL DEFAULT '',
+                completed_at TEXT NOT NULL DEFAULT ''
             );
             CREATE INDEX IF NOT EXISTS idx_login_attempts_addr_time ON login_attempts(remote_addr, attempted_at);
             CREATE INDEX IF NOT EXISTS idx_rules_owner ON forward_rules(owner_id);
@@ -1829,6 +1848,18 @@ done
 if [ -z "$PANEL" ] || [ -z "$TOKEN" ]; then echo "usage: mochi-agent.sh --panel URL --token TOKEN" >&2; exit 1; fi
 if [ "$(id -u)" -ne 0 ]; then echo "please run as root (or via sudo)" >&2; exit 1; fi
 log() { echo "[mochi-agent] $*"; }
+OS_ID=""; OS_VERSION=""; OS_PRETTY=""; OS_LIKE=""
+if [ -r /etc/os-release ]; then
+  . /etc/os-release
+  OS_ID="${ID:-}"; OS_VERSION="${VERSION_ID:-}"; OS_PRETTY="${PRETTY_NAME:-}"; OS_LIKE="${ID_LIKE:-}"
+fi
+VIRT="unknown"
+if command -v systemd-detect-virt >/dev/null 2>&1; then VIRT="$(systemd-detect-virt 2>/dev/null || echo none)"; fi
+INIT_KIND="none"
+if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then INIT_KIND="systemd"
+elif command -v rc-service >/dev/null 2>&1; then INIT_KIND="openrc"
+elif [ -d /etc/init.d ]; then INIT_KIND="sysv"
+fi
 find_nft() {
   command -v nft 2>/dev/null && return 0
   for _cand in /usr/sbin/nft /sbin/nft /usr/bin/nft /usr/local/sbin/nft /usr/local/bin/nft; do
@@ -1858,8 +1889,18 @@ install_pkgs() {
     *) return 1 ;;
   esac
 }
+python_ok() { "$1" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 8) else 1)' >/dev/null 2>&1; }
+pick_python() {
+  for _py in python3 python3.13 python3.12 python3.11 python3.10 python3.9; do
+    _path="$(command -v "$_py" 2>/dev/null || true)"
+    if [ -n "$_path" ] && python_ok "$_path"; then echo "$_path"; return 0; fi
+  done
+  return 1
+}
+log "detected OS: ${OS_PRETTY:-unknown} (id=${OS_ID:-unknown} version=${OS_VERSION:-unknown}); virt=${VIRT}; init=${INIT_KIND}; package_manager=${PKG:-none}"
+PYBIN="$(pick_python || true)"
 need_pkgs=""
-command -v python3 >/dev/null 2>&1 || need_pkgs="$need_pkgs python3"
+[ -z "$PYBIN" ] && need_pkgs="$need_pkgs python3"
 find_nft >/dev/null 2>&1 || need_pkgs="$need_pkgs nftables"
 [ -d /etc/ssl/certs ] || need_pkgs="$need_pkgs ca-certificates"
 if [ -n "$need_pkgs" ]; then
@@ -1871,8 +1912,11 @@ if [ -n "$need_pkgs" ]; then
   log "installing dependencies with $PKG ..."
   install_pkgs $need_pkgs || { echo "[mochi-agent] dependency installation failed:$need_pkgs" >&2; exit 1; }
 fi
-if ! command -v python3 >/dev/null 2>&1; then echo "[mochi-agent] python3 is still missing after installation" >&2; exit 1; fi
-PYBIN="$(command -v python3)"
+PYBIN="$(pick_python || true)"
+if [ -z "$PYBIN" ]; then
+  echo "[mochi-agent] Python 3.8+ is required but not available (python3: $(python3 --version 2>&1 || echo missing)); please install Python 3.8 or newer" >&2
+  exit 1
+fi
 NFT_BIN="$(find_nft || true)"
 if [ -z "$NFT_BIN" ]; then
   log "nft not found - installing nftables package ..."
@@ -1904,10 +1948,13 @@ if ! "$PYBIN" -c "import websockets" >/dev/null 2>&1; then
   fi
   if "$PYBIN" -m pip --version >/dev/null 2>&1; then
     "$PYBIN" -m pip install --quiet --break-system-packages websockets >/dev/null 2>&1 || "$PYBIN" -m pip install --quiet websockets >/dev/null 2>&1 || true
+    if ! "$PYBIN" -c "import websockets" >/dev/null 2>&1; then
+      "$PYBIN" -m pip install --quiet --break-system-packages "websockets<14" >/dev/null 2>&1 || "$PYBIN" -m pip install --quiet "websockets<14" >/dev/null 2>&1 || true
+    fi
   fi
 fi
 if ! "$PYBIN" -c "import websockets" >/dev/null 2>&1; then echo "[mochi-agent] python websockets module installation failed" >&2; exit 1; fi
-log "environment ready: $("$PYBIN" --version 2>&1); nft=$NFT_BIN"
+log "environment ready: $("$PYBIN" --version 2>&1) at $PYBIN; nft=$NFT_BIN; system=${OS_PRETTY:-unknown}; virt=${VIRT}; init=${INIT_KIND}"
 if [ -w /proc/sys/net/ipv4/ip_forward ]; then
   if command -v sysctl >/dev/null 2>&1; then sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true; else echo 1 > /proc/sys/net/ipv4/ip_forward 2>/dev/null || true; fi
   if [ -d /etc/sysctl.d ]; then printf "net.ipv4.ip_forward = 1\n" > /etc/sysctl.d/99-mochi-agent-forward.conf; fi
@@ -1920,6 +1967,16 @@ install -d -m 0700 /etc/mochi-agent
 install -d -m 0755 /etc/nftables.d
 umask 077
 printf "NFP_PANEL=%s\nNFP_TOKEN=%s\n" "$PANEL" "$TOKEN" > /etc/mochi-agent/agent.env
+OS_ID="$OS_ID" OS_VERSION="$OS_VERSION" OS_PRETTY="$OS_PRETTY" OS_LIKE="$OS_LIKE" VIRT="$VIRT" INIT_KIND="$INIT_KIND" PKG="$PKG" PYBIN="$PYBIN" "$PYBIN" - <<'PLATFORMEOF'
+import json, os, platform
+data = {"os_id": os.environ.get("OS_ID", ""), "os_version": os.environ.get("OS_VERSION", ""), "os_pretty": os.environ.get("OS_PRETTY", ""), "os_like": os.environ.get("OS_LIKE", ""), "kernel": platform.release(), "arch": platform.machine(), "package_manager": os.environ.get("PKG", ""), "virtualization": os.environ.get("VIRT", ""), "init": os.environ.get("INIT_KIND", ""), "python": os.environ.get("PYBIN", "")}
+try:
+    with open("/etc/mochi-agent/platform.json", "w") as fh:
+        json.dump(data, fh, ensure_ascii=False)
+except Exception:
+    pass
+PLATFORMEOF
+rm -f /etc/mochi-agent/updating
 cat > /usr/local/sbin/mochi-agent.py <<'PYEOF'
 #!/usr/bin/env python3
 """Mochi Forward node agent (WebSocket long connection + metrics reporting)."""
@@ -1932,7 +1989,7 @@ try:
 except Exception:
     pass
 
-AGENT_VERSION = "agent-v1.0.2"
+AGENT_VERSION = "agent-v1.0.3"
 PANEL = os.environ.get("NFP_PANEL", "").rstrip("/")
 TOKEN = os.environ.get("NFP_TOKEN", "")
 STATE_PATH = "/etc/mochi-agent/state.json"
@@ -1963,12 +2020,19 @@ def _load():
 
 
 def _address():
+    for _target in (("8.8.8.8", 80), ("1.1.1.1", 80), ("2001:4860:4860::8888", 80)):
+        try:
+            _fam = socket.AF_INET6 if ":" in _target[0] else socket.AF_INET
+            s = socket.socket(_fam, socket.SOCK_DGRAM)
+            s.connect(_target)
+            ip = s.getsockname()[0]
+            s.close()
+            if ip:
+                return ip
+        except Exception:
+            continue
     try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.connect(("8.8.8.8", 80))
-        ip = s.getsockname()[0]
-        s.close()
-        return ip
+        return socket.gethostbyname(socket.gethostname())
     except Exception:
         return ""
 
@@ -2082,15 +2146,133 @@ def _connections(ports, local_ip):
     return res
 
 
+def _conntrack_counts():
+    path = "/proc/net/nf_conntrack"
+    if not os.path.exists(path):
+        return None, None
+    try:
+        tcp_c = udp_c = 0
+        with open(path) as fh:
+            for line in fh:
+                parts = line.split()
+                if len(parts) > 2:
+                    if parts[2] == "tcp":
+                        tcp_c += 1
+                    elif parts[2] == "udp":
+                        udp_c += 1
+        return tcp_c, udp_c
+    except Exception:
+        return None, None
+
+
+def _read_text(path):
+    try:
+        with open(path) as fh:
+            return fh.read().strip()
+    except Exception:
+        return ""
+
+
+def _cgroup_base():
+    if not os.path.exists("/sys/fs/cgroup/cgroup.controllers"):
+        return ""
+    try:
+        for line in open("/proc/self/cgroup"):
+            parts = line.strip().split(":", 2)
+            if len(parts) == 3 and parts[0] == "0" and parts[1] == "":
+                rel = parts[2].lstrip("/")
+                path = os.path.join("/sys/fs/cgroup", rel) if rel else "/sys/fs/cgroup"
+                if os.path.isdir(path):
+                    return path
+    except Exception:
+        pass
+    return "/sys/fs/cgroup"
+
+
+def _cgroup_metrics():
+    base = _cgroup_base()
+    if not base:
+        return None, None, None, None
+    mem_used = mem_total = None
+    try:
+        cur = _read_text(os.path.join(base, "memory.current"))
+        mx = _read_text(os.path.join(base, "memory.max"))
+        if cur and mx and mx != "max":
+            mem_used = int(cur)
+            mem_total = int(mx)
+    except Exception:
+        mem_used = mem_total = None
+    quota = None
+    try:
+        parts = _read_text(os.path.join(base, "cpu.max")).split()
+        if len(parts) == 2 and parts[0] != "max":
+            q = int(parts[0]); per = int(parts[1])
+            if q > 0 and per > 0:
+                quota = float(q) / float(per)
+    except Exception:
+        quota = None
+    usage = None
+    try:
+        for line in _read_text(os.path.join(base, "cpu.stat")).splitlines():
+            bits = line.split()
+            if len(bits) == 2 and bits[0] == "usage_usec":
+                usage = int(bits[1])
+                break
+    except Exception:
+        usage = None
+    return mem_used, mem_total, quota, usage
+
+
+def _cgroup_cpu_pct(quota, usage):
+    if usage is None:
+        return None
+    now_t = time.monotonic()
+    prev = _PREV.get("cg_cpu")
+    _PREV["cg_cpu"] = (now_t, usage)
+    if not prev or now_t <= prev[0]:
+        return 0.0
+    dt = now_t - prev[0]
+    du = max(0, usage - prev[1])
+    ratio = quota if quota and quota > 0 else float(max(1, os.cpu_count() or 1))
+    pct = (du / (dt * 1000000.0)) / ratio * 100.0
+    return round(max(0.0, min(100.0, pct)), 1)
+
+
+def _schedule_agent_update(info):
+    marker = "/etc/mochi-agent/updating"
+    try:
+        if os.path.exists(marker) and (time.time() - os.path.getmtime(marker)) < 180:
+            return
+        with open(marker, "w") as fh:
+            fh.write(str((info or {}).get("version") or "latest"))
+    except Exception:
+        pass
+    inner = (
+        'set -a; . /etc/mochi-agent/agent.env 2>/dev/null; set +a; '
+        'rm -f /tmp/mochi-agent-update.sh; '
+        '(command -v curl >/dev/null 2>&1 && curl -fsSL --max-time 30 "$NFP_PANEL/agent/install.sh" -o /tmp/mochi-agent-update.sh || '
+        'wget -qO /tmp/mochi-agent-update.sh "$NFP_PANEL/agent/install.sh") && '
+        'bash /tmp/mochi-agent-update.sh --panel "$NFP_PANEL" --token "$NFP_TOKEN"'
+    )
+    try:
+        if shutil.which("systemd-run") and os.path.isdir("/run/systemd/system"):
+            unit = "mochi-agent-updater-%d" % int(time.time())
+            subprocess.Popen(["systemd-run", "--unit=" + unit, "--collect", "--quiet", "/bin/bash", "-c", inner], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        else:
+            subprocess.Popen(["/bin/bash", "-c", inner], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        print("agent update scheduled:", str((info or {}).get("version") or "latest"), flush=True)
+    except Exception as exc:
+        print("agent update failed:", exc, flush=True)
+        try:
+            os.remove(marker)
+        except Exception:
+            pass
+
+
 def _latency(host, port, timeout=0.8):
     try:
-        ip = host
-        try:
-            socket.inet_aton(host)
-        except OSError:
-            ip = socket.gethostbyname(host)
         t0 = time.perf_counter()
-        s = socket.create_connection((ip, int(port)), timeout=timeout)
+        s = socket.create_connection((str(host), int(port)), timeout=timeout)
         s.close()
         return round((time.perf_counter() - t0) * 1000, 1)
     except Exception:
@@ -2131,6 +2313,15 @@ def _net_bytes():
 
 def system_metrics():
     mem_total, mem_used = _meminfo()
+    mem_used_bytes = mem_used * 1024
+    mem_total_bytes = mem_total * 1024
+    cg_mem_used, cg_mem_total, cg_quota, cg_cpu_usage = _cgroup_metrics()
+    if cg_mem_used is not None and cg_mem_total:
+        mem_used_bytes = cg_mem_used
+        mem_total_bytes = cg_mem_total
+    cpu_pct = _cgroup_cpu_pct(cg_quota, cg_cpu_usage)
+    if cpu_pct is None:
+        cpu_pct = _cpu_pct()
     disk_total = disk_used = 0
     try:
         st = os.statvfs("/")
@@ -2151,21 +2342,10 @@ def system_metrics():
     if prev and now_t > prev[0]:
         nrx = round(max(0, rx - prev[1]) / (now_t - prev[0]), 1)
         ntx = round(max(0, tx - prev[2]) / (now_t - prev[0]), 1)
-    tcp_c = udp_c = 0
-    try:
-        with open("/proc/net/nf_conntrack") as _cf:
-            for _cl in _cf:
-                _cp = _cl.split()
-                if len(_cp) > 2:
-                    if _cp[2] == "tcp":
-                        tcp_c += 1
-                    elif _cp[2] == "udp":
-                        udp_c += 1
-    except Exception:
-        pass
-    return {"cpus": os.cpu_count(), "load": _load(), "cpu_pct": _cpu_pct(),
-            "mem_pct": round(mem_used * 100.0 / mem_total, 1) if mem_total else 0,
-            "mem_used": mem_used * 1024, "mem_total": mem_total * 1024,
+    tcp_c, udp_c = _conntrack_counts()
+    return {"cpus": os.cpu_count(), "load": _load(), "cpu_pct": cpu_pct,
+            "mem_pct": round(mem_used_bytes * 100.0 / mem_total_bytes, 1) if mem_total_bytes else 0,
+            "mem_used": mem_used_bytes, "mem_total": mem_total_bytes,
             "disk_pct": round(disk_used * 100.0 / disk_total, 1) if disk_total else 0,
             "disk_used": disk_used, "disk_total": disk_total,
             "tcp_conns": tcp_c, "udp_conns": udp_c,
@@ -2232,6 +2412,7 @@ async def run_ws():
     except Exception:
         _auth_kw["extra_headers"] = _hp
     backoff = 1
+    _loop = asyncio.get_running_loop()
     while True:
         payload = None
         try:
@@ -2257,6 +2438,11 @@ async def run_ws():
                                     json.dump(msg.get("rules", []), fh)
                             except Exception:
                                 pass
+                        elif msg.get("type") == "agent_update":
+                            try:
+                                _schedule_agent_update(msg.get("data") or {})
+                            except Exception as exc:
+                                print("agent update schedule error:", exc, flush=True)
                 rt = asyncio.create_task(receiver())
                 tick = 0
                 try:
@@ -2271,7 +2457,7 @@ async def run_ws():
                             break
                     if payload is not None:
                         try:
-                            body = await asyncio.to_thread(build_report, payload, _address())
+                            body = await _loop.run_in_executor(None, build_report, payload, _address())
                             await ws.send(json.dumps({"type": "report", "data": body}))
                         except Exception as exc:
                             print("agent report error:", exc, flush=True)
@@ -2291,9 +2477,8 @@ if __name__ == "__main__":
     main()
 PYEOF
 chmod 0755 /usr/local/sbin/mochi-agent.py
-UNIT_FILE=/etc/systemd/system/mochi-agent.service
-if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
-  cat > "$UNIT_FILE" <<UNIT
+if [ "$INIT_KIND" = "systemd" ]; then
+  cat > /etc/systemd/system/mochi-agent.service <<UNIT
 [Unit]
 Description=Mochi Forward Node Agent
 After=network-online.target
@@ -2317,8 +2502,74 @@ UNIT
   systemctl restart mochi-agent
   sleep 1
   echo "Mochi Forward agent (WS) installed: $(systemctl is-active mochi-agent 2>/dev/null || echo unknown)"
+elif [ "$INIT_KIND" = "openrc" ]; then
+  cat > /etc/init.d/mochi-agent <<'OPENRC'
+#!/sbin/openrc-run
+name="mochi-agent"
+description="Mochi Forward Node Agent"
+command="__PYBIN__"
+command_args="/usr/local/sbin/mochi-agent.py"
+command_background="yes"
+pidfile="/run/mochi-agent.pid"
+depend() {
+  need net
+  after firewall
+}
+start_pre() {
+  set -a
+  . /etc/mochi-agent/agent.env
+  set +a
+  export NFP_PANEL NFP_TOKEN
+}
+OPENRC
+  sed -i "s|__PYBIN__|$PYBIN|g" /etc/init.d/mochi-agent
+  chmod 0755 /etc/init.d/mochi-agent
+  rc-update add mochi-agent default >/dev/null 2>&1 || true
+  rc-service mochi-agent restart >/dev/null 2>&1 || true
+  sleep 1
+  echo "Mochi Forward agent (WS) installed: $(rc-service mochi-agent status 2>&1 | tail -1)"
+elif [ "$INIT_KIND" = "sysv" ]; then
+  cat > /etc/init.d/mochi-agent <<'SYSV'
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides:          mochi-agent
+# Required-Start:    $network $remote_fs
+# Required-Stop:     $network $remote_fs
+# Default-Start:     2 3 4 5
+# Default-Stop:      0 1 6
+# Short-Description: Mochi Forward Node Agent
+### END INIT INFO
+DAEMON="__PYBIN__"
+ARGS="/usr/local/sbin/mochi-agent.py"
+PIDFILE="/run/mochi-agent.pid"
+start() {
+  if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then return 0; fi
+  set -a
+  . /etc/mochi-agent/agent.env
+  set +a
+  nohup "$DAEMON" "$ARGS" >> /var/log/mochi-agent.log 2>&1 &
+  echo $! > "$PIDFILE"
+}
+stop() {
+  if [ -f "$PIDFILE" ]; then kill "$(cat "$PIDFILE")" 2>/dev/null || true; rm -f "$PIDFILE"; fi
+}
+case "$1" in
+  start) start ;;
+  stop) stop ;;
+  restart) stop; sleep 1; start ;;
+  status) if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then echo running; else echo stopped; exit 3; fi ;;
+  *) echo "usage: $0 {start|stop|restart|status}"; exit 2 ;;
+esac
+SYSV
+  sed -i "s|__PYBIN__|$PYBIN|g" /etc/init.d/mochi-agent
+  chmod 0755 /etc/init.d/mochi-agent
+  if command -v update-rc.d >/dev/null 2>&1; then update-rc.d mochi-agent defaults >/dev/null 2>&1 || true; fi
+  if command -v chkconfig >/dev/null 2>&1; then chkconfig mochi-agent on >/dev/null 2>&1 || true; fi
+  /etc/init.d/mochi-agent restart >/dev/null 2>&1 || true
+  sleep 1
+  echo "Mochi Forward agent (WS) installed: $(/etc/init.d/mochi-agent status 2>&1 | tail -1)"
 else
-  echo "[mochi-agent] systemd not detected; starting mochi-agent in background (no boot autostart)"
+  echo "[mochi-agent] no service manager detected; starting mochi-agent in background (no boot autostart)"
   if [ -f /run/mochi-agent.pid ]; then kill "$(cat /run/mochi-agent.pid)" 2>/dev/null || true; rm -f /run/mochi-agent.pid; fi
   for _p in $(pgrep -f '^([^ ]*/)?python3 /usr/local/sbin/mochi-agent.py$' 2>/dev/null || true); do kill "$_p" 2>/dev/null || true; done
   nohup env NFP_PANEL="$PANEL" NFP_TOKEN="$TOKEN" "$PYBIN" /usr/local/sbin/mochi-agent.py >/var/log/mochi-agent.log 2>&1 &
@@ -2953,7 +3204,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
                         session.pop(_k, None)
             except Exception:
                 pass
-        return render_template("admin_nodes.html", **page_context(nodes=nodes, assignments=assignments, users=users, new_command=new_command, new_node_name=new_node_name, new_node_id=new_node_id, new_command_expires_at=new_command_expires_at, access_connected_name=access_connected_name))
+        return render_template("admin_nodes.html", **page_context(nodes=nodes, assignments=assignments, users=users, new_command=new_command, new_node_name=new_node_name, new_node_id=new_node_id, new_command_expires_at=new_command_expires_at, access_connected_name=access_connected_name, agent_version=AGENT_VERSION, panel_uninstall_command=PANEL_UNINSTALL_COMMAND, agent_uninstall_command=AGENT_UNINSTALL_COMMAND))
 
     @app.post("/admin/nodes/<int:node_id>/edit")
     @admin_required
@@ -3071,7 +3322,8 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
             "#!/usr/bin/env bash\n"
             "set -e\n"
             "systemctl disable --now mochi-agent 2>/dev/null || true\n"
-            "rm -f /etc/systemd/system/mochi-agent.service /usr/local/sbin/mochi-agent.py\n"
+            "command -v rc-service >/dev/null 2>&1 && rc-service mochi-agent stop 2>/dev/null || true\n"
+            "rm -f /etc/systemd/system/mochi-agent.service /etc/init.d/mochi-agent /usr/local/sbin/mochi-agent.py\n"
             "rm -rf /etc/mochi-agent\n"
             "rm -f /etc/nftables.d/port-forward.conf\n"
             "rmdir /etc/nftables.d 2>/dev/null || true\n"
@@ -3079,7 +3331,9 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
             "if [ -f /run/mochi-agent.pid ]; then kill \"$(cat /run/mochi-agent.pid)\" 2>/dev/null || true; rm -f /run/mochi-agent.pid; fi\n"
             "for _p in $(pgrep -f '^([^ ]*/)?python3 /usr/local/sbin/mochi-agent.py$' 2>/dev/null || true); do kill \"$_p\" 2>/dev/null || true; done\n"
             "pkill -x mochi-agent 2>/dev/null || true\n"
-            "rm -f /var/log/mochi-agent.log /tmp/mochi-agent.sh /tmp/mochi-agent-install.log\n"
+            "command -v rc-update >/dev/null 2>&1 && rc-update del mochi-agent >/dev/null 2>&1 || true\n"
+            "command -v update-rc.d >/dev/null 2>&1 && update-rc.d -f mochi-agent remove >/dev/null 2>&1 || true\n"
+            "rm -f /var/log/mochi-agent.log /tmp/mochi-agent.sh /tmp/mochi-agent-update.sh /tmp/mochi-agent-install.log\n"
             "systemctl daemon-reload 2>/dev/null || true\n"
             "systemctl reset-failed mochi-agent 2>/dev/null || true\n"
             "nft delete table ip port_forward 2>/dev/null || true\n"
@@ -3150,6 +3404,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
             connection.execute("DELETE FROM node_traffic_totals WHERE node_id = ?", (node_id,))
             connection.execute("DELETE FROM node_assignments WHERE node_id = ?", (node_id,))
             connection.execute("DELETE FROM forward_rules WHERE node_id = ?", (node_id,))
+            connection.execute("DELETE FROM node_agent_updates WHERE node_id = ?", (node_id,))
             connection.execute("DELETE FROM nodes WHERE id = ?", (node_id,))
             add_audit("node_delete", row["name"], f"id={node_id}; removed_rules={len(ports)}")
             connection.commit()
@@ -3158,6 +3413,88 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
                     session.pop(_k, None)
             flash(f"节点已删除，其下 {len(ports)} 条转发规则已一并清除。", "success")
         return redirect(url_for("admin_nodes"))
+
+    @app.get("/admin/nodes/<int:node_id>/agent-check")
+    @admin_required
+    def admin_node_agent_check(node_id: int) -> Any:
+        connection = get_db()
+        row = connection.execute("SELECT * FROM nodes WHERE id = ?", (node_id,)).fetchone()
+        if row is None:
+            abort(404)
+        now_dt = datetime.now(timezone.utc)
+        current = str(row["agent_version"] or "")
+        online = False
+        try:
+            if row["last_seen"]:
+                online = node_online(row["last_seen"], now_dt)
+        except Exception:
+            online = False
+        update_needed = agent_version_tuple(current) < agent_version_tuple(AGENT_VERSION)
+        if not update_needed and current:
+            connection.execute(
+                "UPDATE node_agent_updates SET status='completed', completed_at=? WHERE node_id=? AND status IN ('pending','sent')",
+                (now(), node_id),
+            )
+            connection.commit()
+        req = connection.execute("SELECT * FROM node_agent_updates WHERE node_id = ?", (node_id,)).fetchone()
+        status = str(req["status"]) if req is not None else ("completed" if current and not update_needed else "idle")
+        remote_supported = bool(current and agent_version_tuple(current) >= AGENT_REMOTE_UPDATE_MIN)
+        updating = bool(update_needed and req is not None and status in ("pending", "sent"))
+        elapsed = 0
+        if req is not None and req["requested_at"]:
+            try:
+                elapsed = max(0, int((now_dt - parse_utc(str(req["requested_at"]))).total_seconds()))
+            except Exception:
+                elapsed = 0
+        return jsonify({
+            "node_id": node_id,
+            "current": current or "未知",
+            "latest": AGENT_VERSION,
+            "update_available": bool(update_needed),
+            "remote_supported": remote_supported,
+            "online": online,
+            "updating": updating,
+            "status": status,
+            "elapsed": elapsed,
+            "requested_at": str(req["requested_at"]) if req is not None else "",
+        })
+
+    @app.post("/admin/nodes/<int:node_id>/agent-update")
+    @admin_required
+    def admin_node_agent_update(node_id: int) -> Any:
+        require_csrf()
+        connection = get_db()
+        row = connection.execute("SELECT * FROM nodes WHERE id = ?", (node_id,)).fetchone()
+        if row is None:
+            abort(404)
+        now_dt = datetime.now(timezone.utc)
+        online = False
+        try:
+            if row["last_seen"]:
+                online = node_online(row["last_seen"], now_dt)
+        except Exception:
+            online = False
+        if not online:
+            return jsonify({"ok": False, "error": "节点当前离线，无法下发 Agent 更新。请先让节点上线，或在节点上重新执行一键安装命令。"}), 409
+        current = str(row["agent_version"] or "")
+        if agent_version_tuple(current) >= agent_version_tuple(AGENT_VERSION):
+            return jsonify({"ok": True, "message": "Agent 已是最新版本，无需更新。", "status": "completed", "current": current or "未知", "latest": AGENT_VERSION})
+        if agent_version_tuple(current) < AGENT_REMOTE_UPDATE_MIN:
+            return jsonify({
+                "ok": False,
+                "error": "该节点 Agent 版本过旧（" + (current or "未知") + "），不支持远程自动更新。请在节点上重新执行一键安装命令升级到 " + AGENT_VERSION + "，之后即可使用面板一键更新。",
+                "status": "unsupported",
+                "current": current or "未知",
+                "latest": AGENT_VERSION,
+            }), 409
+        connection.execute(
+            "INSERT INTO node_agent_updates(node_id, target_version, status, requested_at, requested_by) VALUES (?, ?, 'pending', ?, ?) "
+            "ON CONFLICT(node_id) DO UPDATE SET target_version=excluded.target_version, status='pending', requested_at=excluded.requested_at, requested_by=excluded.requested_by, sent_at='', completed_at=''",
+            (node_id, AGENT_VERSION, now(), int(current_user()["id"])),
+        )
+        add_audit("node_agent_update", row["name"], f"id={node_id}; target={AGENT_VERSION}; current={current}")
+        connection.commit()
+        return jsonify({"ok": True, "message": "已下发 Agent 更新指令，节点将自动下载安装包并更新到最新版本。", "status": "pending", "current": current or "未知", "latest": AGENT_VERSION})
 
     @app.get("/agent/install.sh")
     def agent_install_script() -> Any:
@@ -3184,17 +3521,28 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
             "kernel": str(info.get("kernel", ""))[:60],
         }
         connection = get_db()
+        reported_version = str(payload.get("agent_version", ""))[:40]
         connection.execute(
             "UPDATE nodes SET status='online', hostname=?, address=?, agent_version=?, info=?, last_seen=?, token_expires_at=NULL WHERE id=?",
             (
                 str(payload.get("hostname", ""))[:120],
                 str(payload.get("address", ""))[:120],
-                str(payload.get("agent_version", ""))[:40],
+                reported_version,
                 json.dumps(clean_info),
                 now(),
                 int(node["id"]),
             ),
         )
+        for _upd in connection.execute(
+            "SELECT target_version FROM node_agent_updates WHERE node_id = ? AND status IN ('pending','sent')",
+            (int(node["id"]),),
+        ).fetchall():
+            if agent_version_tuple(reported_version) >= agent_version_tuple(_upd["target_version"]):
+                connection.execute(
+                    "UPDATE node_agent_updates SET status='completed', completed_at=? WHERE node_id=? AND status IN ('pending','sent')",
+                    (now(), int(node["id"])),
+                )
+                break
         connection.commit()
         return jsonify({"ok": True, "node": int(node["id"]), "ts": now()})
 
@@ -3233,12 +3581,20 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
             nft_script = renderer._render_config(rule_objects)
         except Exception as exc:
             nft_error = str(exc)
+        update_row = get_db().execute(
+            "SELECT target_version, requested_at FROM node_agent_updates WHERE node_id = ? AND status IN ('pending','sent')",
+            (int(node["id"]),),
+        ).fetchone()
+        agent_update = None
+        if update_row is not None and agent_version_tuple(update_row["target_version"]) > agent_version_tuple(node["agent_version"]):
+            agent_update = {"version": str(update_row["target_version"]), "requested_at": str(update_row["requested_at"] or "")}
         return jsonify({
             "node": int(node["id"]),
             "rules": [dict(row) for row in rows],
             "nft": nft_script,
             "nft_error": nft_error,
             "nft_sha256": hashlib.sha256(nft_script.encode()).hexdigest() if nft_script else "",
+            "agent_update": agent_update,
             "ts": now(),
         })
 
