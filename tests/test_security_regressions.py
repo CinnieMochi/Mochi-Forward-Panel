@@ -1399,6 +1399,21 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertIn("mochi-agent-removed-deps-retained", html)
         self.assertIn("kill &#34;$(cat /run/mochi-agent.pid)&#34;", html)
 
+    def test_node_sort_toolbar_css_aligned_with_node_grid(self):
+        root = Path(__file__).resolve().parent.parent
+        css = (root / "static" / "css" / "panel.css").read_text(encoding="utf-8")
+        # 排序工具栏与节点卡片网格同为 main.shell 的直接子元素；.shell > * 以 max-width:1432px + margin auto 居中。
+        # 工具栏自身不能再用 margin 简写把左右外边距重置为 0，否则会贴到内容区左侧与网格错位。
+        self.assertIn(".shell > *{max-width:1432px;margin-left:auto;margin-right:auto}", css)
+        self.assertIn(".node-sort-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:0 auto 12px;", css)
+        self.assertNotIn(".node-sort-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:0 0 12px;", css)
+        template = (root / "templates" / "admin_nodes.html").read_text(encoding="utf-8")
+        toolbar_at = template.index('class="node-sort-toolbar"')
+        grid_at = template.index('class="node-grid node-grid--panel admin-node-grid"')
+        self.assertLess(toolbar_at, grid_at)
+        self.assertEqual(template.count('class="node-sort-toolbar"'), 1)
+        self.assertEqual(template.count('class="node-grid node-grid--panel admin-node-grid"'), 1)
+
     def test_node_custom_order_reorder_api_and_pages(self):
         admin = self.web.test_client()
         member = self.web.test_client()
