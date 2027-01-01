@@ -2,7 +2,7 @@
 {% from '_icons.html' import phead %}
 {% block title %}节点管理 · Mochi Forward{% endblock %}{% block page_name %}节点管理{% endblock %}
 {% block content %}
-{% call phead('chip', '节点管理', '添加节点后把一键命令粘贴到目标 VPS 的 root 终端执行；每个节点使用独立密钥，Agent 只出站连接面板。') %}<button class="access-view-toggle is-uninstall" type="button" data-access-view-toggle>切换至卸载</button>{% endcall %}
+{% call phead('chip', '节点管理', '添加节点后把一键命令粘贴到目标 VPS 的 root 终端执行；每个节点使用独立密钥，Agent 只出站连接面板。') %}<div class="phead-actions"><button class="node-sort-toggle" type="button" data-node-sort-toggle>调整顺序</button><button class="access-view-toggle is-uninstall" type="button" data-access-view-toggle>切换至卸载</button></div>{% endcall %}
 <section class="panel mb16 access-panel" data-access-panel data-access-node="{{ new_node_id or '' }}" data-access-node-name="{{ new_node_name or '' }}">
   <div class="access-head">
     <div class="access-head__title"><span class="access-head__ico" data-access-ico="install"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><circle cx="24" cy="24" r="18"/><path d="M6 24h36M24 6c6 5 9 11 9 18s-3 13-9 18c-6-5-9-11-9-18s3-13 9-18z"/></svg></span><span class="access-head__ico" data-access-ico="uninstall" hidden><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M10 14h28M18 14V8h12v6M14 14l2 26h16l2-26M20 21v12M28 21v12"/></svg></span><h2 data-access-title>一键安装Agent</h2></div>
@@ -55,10 +55,25 @@
   </div>
   <div class="dialog-actions"><button class="button secondary" type="button" data-dialog-close>取消</button><button class="button primary" type="submit">生成一键安装命令</button></div>
 </form></dialog>
+<div class="node-sort-toolbar" data-node-sort-toolbar hidden>
+  <div class="node-sort-toolbar__hint">拖动卡片右侧的 ⋮⋮ 手柄，或使用 ↑ / ↓ 按钮调整节点展示顺序；保存后节点管理与「可用节点」页面都会使用相同顺序。</div>
+  <div class="node-sort-toolbar__actions">
+    <span class="node-sort-status" data-node-sort-status></span>
+    <button class="button primary" type="button" data-node-sort-save>保存排序</button>
+    <button class="button secondary" type="button" data-node-sort-cancel>取消</button>
+  </div>
+</div>
 <section class="node-grid node-grid--panel admin-node-grid" data-admin-nodes-url="{{ url_for('admin_nodes_live') }}">
 {% for n in nodes %}
   {% set m = n.metrics|default({}) %}
   <article class="node-card" data-node-id="{{ n.id }}">
+    <div class="node-sort-bar" data-node-sort-bar hidden>
+      <span class="node-sort-index" data-node-sort-index>{{ loop.index }}</span>
+      <span class="node-sort-hint">拖动排序</span>
+      <button class="node-sort-btn" type="button" data-node-sort-move="-1" title="上移" aria-label="上移">↑</button>
+      <button class="node-sort-btn" type="button" data-node-sort-move="1" title="下移" aria-label="下移">↓</button>
+      <span class="node-sort-handle" draggable="true" title="拖动排序" aria-hidden="true">⋮⋮</span>
+    </div>
     <div class="node-card__top"><span class="node-card__hash">#{{ n.id }}</span><span class="status-chip {{ 'offline' if n.state == 'offline' else ('pending' if n.state == 'pending' else '') }}"><span class="dot"></span>{{ n.state_label }}</span></div>
     <div class="node-card__main"><div class="node-card__name" title="{{ n.name }}"><span data-emoji>{{ n.name }}</span></div></div>
     <div class="decision-grid">

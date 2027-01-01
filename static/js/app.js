@@ -1496,3 +1496,127 @@
     });
   });
 })();
+
+// --- node management: custom node display order (drag + up/down, save/cancel) ---
+(() => {
+  const grid = document.querySelector(".admin-node-grid");
+  const toggleBtn = document.querySelector("[data-node-sort-toggle]");
+  const toolbar = document.querySelector("[data-node-sort-toolbar]");
+  if (!grid || !toggleBtn || !toolbar) return;
+  const saveBtn = toolbar.querySelector("[data-node-sort-save]");
+  const cancelBtn = toolbar.querySelector("[data-node-sort-cancel]");
+  const statusEl = toolbar.querySelector("[data-node-sort-status]");
+  const cards = () => [...grid.querySelectorAll(":scope > .node-card")];
+  const csrf = () => (document.querySelector('input[name="csrf_token"]') || {}).value || "";
+  let sorting = false;
+  let dragged = null;
+  let initialOrder = [];
+  const setStatus = (text, cls) => {
+    if (!statusEl) return;
+    statusEl.textContent = text || "";
+    statusEl.className = "node-sort-status" + (cls ? " " + cls : "");
+  };
+  const updateIndices = () => {
+    const list = cards();
+    list.forEach((card, idx) => {
+      const indexEl = card.querySelector("[data-node-sort-index]");
+      if (indexEl) indexEl.textContent = String(idx + 1);
+      const up = card.querySelector('[data-node-sort-move="-1"]');
+      const down = card.querySelector('[data-node-sort-move="1"]');
+      if (up) up.disabled = idx === 0;
+      if (down) down.disabled = idx === list.length - 1;
+    });
+  };
+  const setSorting = (on) => {
+    sorting = on;
+    grid.classList.toggle("is-sorting", on);
+    toolbar.hidden = !on;
+    toggleBtn.hidden = on;
+    cards().forEach((card) => {
+      const bar = card.querySelector("[data-node-sort-bar]");
+      if (bar) bar.hidden = !on;
+    });
+    setStatus("");
+    if (on) {
+      initialOrder = cards().map((c) => c.dataset.nodeId || "");
+      updateIndices();
+    }
+  };
+  toggleBtn.addEventListener("click", () => setSorting(true));
+  cancelBtn.addEventListener("click", () => {
+    const map = new Map(cards().map((c) => [c.dataset.nodeId || "", c]));
+    initialOrder.forEach((id) => { const card = map.get(id); if (card) grid.appendChild(card); });
+    setSorting(false);
+  });
+  grid.addEventListener("click", (ev) => {
+    if (!sorting) return;
+    const btn = ev.target.closest("[data-node-sort-move]");
+    if (!btn) return;
+    const card = btn.closest(".node-card");
+    const list = cards();
+    const index = list.indexOf(card);
+    if (index < 0) return;
+    const delta = Number(btn.dataset.nodeSortMove) || 0;
+    const targetIndex = index + delta;
+    if (targetIndex < 0 || targetIndex >= list.length) return;
+    if (delta < 0) grid.insertBefore(card, list[targetIndex]);
+    else grid.insertBefore(card, list[targetIndex].nextSibling);
+    updateIndices();
+  });
+  grid.addEventListener("dragstart", (ev) => {
+    if (!sorting) return;
+    const handle = ev.target.closest ? ev.target.closest(".node-sort-handle") : null;
+    const card = ev.target.closest ? ev.target.closest(".node-card") : null;
+    if (!handle || !card) {
+      ev.preventDefault();
+      return;
+    }
+    dragged = card;
+    card.classList.add("is-dragging");
+    try {
+      ev.dataTransfer.effectAllowed = "move";
+      ev.dataTransfer.setData("text/plain", card.dataset.nodeId || "");
+    } catch (e) {}
+  });
+  grid.addEventListener("dragover", (ev) => {
+    if (!sorting || !dragged) return;
+    ev.preventDefault();
+    const target = ev.target.closest ? ev.target.closest(".node-card") : null;
+    if (!target || target === dragged) return;
+    const rect = target.getBoundingClientRect();
+    const before = ev.clientY < rect.top + rect.height / 2;
+    if (before) grid.insertBefore(dragged, target);
+    else grid.insertBefore(dragged, target.nextSibling);
+    updateIndices();
+  });
+  grid.addEventListener("drop", (ev) => { if (sorting) ev.preventDefault(); });
+  grid.addEventListener("dragend", () => {
+    if (dragged) dragged.classList.remove("is-dragging");
+    dragged = null;
+  });
+  saveBtn.addEventListener("click", async () => {
+    const order = cards().map((c) => Number(c.dataset.nodeId)).filter((n) => Number.isFinite(n));
+    saveBtn.disabled = true;
+    cancelBtn.disabled = true;
+    setStatus("正在保存排序...");
+    try {
+      const res = await fetch("/admin/nodes/reorder", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json", "X-CSRF-Token": csrf() },
+        body: JSON.stringify({ order }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        setStatus((data && data.error) || "保存失败，请重试。", "is-error");
+        return;
+      }
+      setStatus("顺序已保存，正在刷新...", "is-ok");
+      window.location.reload();
+    } catch (e) {
+      setStatus("保存失败，请检查网络后重试。", "is-error");
+    } finally {
+      saveBtn.disabled = false;
+      cancelBtn.disabled = false;
+    }
+  });
+})();

@@ -1399,6 +1399,81 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertIn("mochi-agent-removed-deps-retained", html)
         self.assertIn("kill &#34;$(cat /run/mochi-agent.pid)&#34;", html)
 
+    def test_node_custom_order_reorder_api_and_pages(self):
+        admin = self.web.test_client()
+        member = self.web.test_client()
+        self.login(admin, "admin", "PreviewOnly!2026")
+        self.login(member, "member", "MemberPass!2026")
+        connection = sqlite3.connect(self.web.config["DATABASE"])
+        try:
+            stamp = now()
+            for nid, sort_order in ((1, 1), (2, 2), (3, 3)):
+                connection.execute(
+                    "INSERT INTO nodes (id, name, token_hash, status, created_at, sort_order) VALUES (?, ?, ?, 'online', ?, ?)",
+                    (nid, f"node-{nid}", f"hash-order-{nid}", stamp, sort_order),
+                )
+            connection.commit()
+        finally:
+            connection.close()
+
+        def ids_in_html(html, attr):
+            pattern = re.compile(attr + r'="(\d+)"')
+            seen = []
+            for m in pattern.finditer(html):
+                val = int(m.group(1))
+                if val not in seen:
+                    seen.append(val)
+            return seen
+
+        admin_page = admin.get("/admin/nodes").get_data(as_text=True)
+        self.assertEqual(ids_in_html(admin_page, "data-node-id"), [1, 2, 3])
+        self.assertIn("data-node-sort-toggle", admin_page)
+        self.assertIn("data-node-sort-toolbar", admin_page)
+        self.assertIn("data-node-sort-bar", admin_page)
+        available = admin.get("/nodes").get_data(as_text=True)
+        self.assertEqual(ids_in_html(available, "data-node-id"), [1, 2, 3])
+
+        # Security: non-admin forbidden, missing CSRF rejected.
+        self.assertEqual(member.post("/admin/nodes/reorder", json={"order": [3, 1, 2]}).status_code, 403)
+        self.assertEqual(admin.post("/admin/nodes/reorder", json={"order": [3, 1, 2]}).status_code, 400)
+        csrf = csrf_token(admin.get("/admin/nodes"))
+        headers = {"X-CSRF-Token": csrf}
+        for bad in ({"order": [3, 1]}, {"order": [3, 1, 2, 99]}, {"order": [3, 3, 1]}, {"order": "bad"}, {"order": [3, True, 2]}, {}):
+            resp = admin.post("/admin/nodes/reorder", json=bad, headers=headers)
+            self.assertEqual(resp.status_code, 400, (bad, resp.get_data(as_text=True)))
+            self.assertFalse(resp.get_json()["ok"])
+
+        resp = admin.post("/admin/nodes/reorder", json={"order": [3, 1, 2]}, headers=headers)
+        self.assertEqual(resp.status_code, 200, resp.get_data(as_text=True))
+        self.assertEqual(resp.get_json(), {"ok": True, "order": [3, 1, 2]})
+        connection = sqlite3.connect(self.web.config["DATABASE"])
+        try:
+            sort_orders = {int(r[0]): int(r[1]) for r in connection.execute("SELECT id, sort_order FROM nodes").fetchall()}
+            self.assertEqual(sort_orders, {3: 1, 1: 2, 2: 3})
+            audit = connection.execute("SELECT COUNT(*) FROM audit_events WHERE action='node_reorder'").fetchone()[0]
+            self.assertEqual(int(audit), 1)
+        finally:
+            connection.close()
+        admin_page = admin.get("/admin/nodes").get_data(as_text=True)
+        self.assertEqual(ids_in_html(admin_page, "data-node-id"), [3, 1, 2])
+        self.assertEqual(ids_in_html(admin.get("/nodes").get_data(as_text=True), "data-node-id"), [3, 1, 2])
+        overview_page = admin.get("/admin/overview").get_data(as_text=True)
+        self.assertEqual(ids_in_html(overview_page, "data-anode"), [3, 1, 2])
+
+        # New node is appended to the end of the custom order.
+        created = admin.post("/admin/nodes", data={"csrf_token": csrf, "name": "node-new", "region": ""})
+        self.assertEqual(created.status_code, 302)
+        connection = sqlite3.connect(self.web.config["DATABASE"])
+        try:
+            row = connection.execute("SELECT id, sort_order FROM nodes WHERE name='node-new'").fetchone()
+            self.assertIsNotNone(row)
+            new_id = int(row[0])
+            self.assertEqual(int(row[1]), 4)
+        finally:
+            connection.close()
+        self.assertEqual(ids_in_html(admin.get("/admin/nodes").get_data(as_text=True), "data-node-id"), [3, 1, 2, new_id])
+        self.assertEqual(ids_in_html(admin.get("/nodes").get_data(as_text=True), "data-node-id"), [3, 1, 2, new_id])
+
     def test_admin_can_edit_rule_owner(self):
         admin = self.web.test_client()
         self.login(admin, "admin", "PreviewOnly!2026")

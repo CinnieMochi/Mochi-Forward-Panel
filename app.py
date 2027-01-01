@@ -73,7 +73,7 @@ _connection_cache: tuple[float, dict[str, object]] = (
 )
 _probe_cache: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
 
-PANEL_VERSION = "2.0.29"
+PANEL_VERSION = "2.0.30"
 AGENT_VERSION = "agent-v1.0.3"
 AGENT_REMOTE_UPDATE_MIN = (1, 0, 3)
 PANEL_UNINSTALL_COMMAND = "curl -fsSL https://raw.githubusercontent.com/CinnieMochi/Mochi-Forward-Panel/main/install.sh -o /tmp/nfp-install.sh && sudo bash /tmp/nfp-install.sh --uninstall --yes --purge"
@@ -470,7 +470,8 @@ def init_schema(app: Flask) -> None:
                 agent_version TEXT NOT NULL DEFAULT '',
                 info TEXT NOT NULL DEFAULT '{}',
                 last_seen TEXT NOT NULL DEFAULT '',
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                sort_order INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS login_attempts (
                 remote_addr TEXT NOT NULL,
@@ -569,9 +570,11 @@ def init_schema(app: Flask) -> None:
             "metrics": "ALTER TABLE nodes ADD COLUMN metrics TEXT NOT NULL DEFAULT '{}'",
             "max_connections": "ALTER TABLE nodes ADD COLUMN max_connections INTEGER NOT NULL DEFAULT 0",
             "rate_limit_mbps": "ALTER TABLE nodes ADD COLUMN rate_limit_mbps INTEGER NOT NULL DEFAULT 0",
+            "sort_order": "ALTER TABLE nodes ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0",
         }.items():
             if name not in node_cols:
                 connection.execute(sql)
+        connection.execute("UPDATE nodes SET sort_order = id WHERE sort_order = 0")
         user_cols = {row[1] for row in connection.execute("PRAGMA table_info(users)")}
         if "max_connections" not in user_cols:
             connection.execute("ALTER TABLE users ADD COLUMN max_connections INTEGER NOT NULL DEFAULT 0")
@@ -2706,7 +2709,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         result: dict[int, dict[str, Any]] = {}
         try:
             _now = datetime.now(timezone.utc)
-            for row in connection.execute("SELECT id, name, display_ip, address, multiplier, last_seen FROM nodes ORDER BY id").fetchall():
+            for row in connection.execute("SELECT id, name, display_ip, address, multiplier, last_seen FROM nodes ORDER BY sort_order ASC, id ASC").fetchall():
                 ip = str(row["display_ip"] or row["address"] or "")
                 online = False
                 try:
@@ -2853,7 +2856,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         _today_start, _today_end = local_day_utc_bounds(now_dt)
         _fresh_cut, _online_cut = live_cutoff_strings(now_dt)
         users = connection.execute("SELECT * FROM users ORDER BY id").fetchall()
-        nodes = connection.execute("SELECT * FROM nodes ORDER BY id").fetchall()
+        nodes = connection.execute("SELECT * FROM nodes ORDER BY sort_order ASC, id ASC").fetchall()
         node_rows = []
         online_nodes = 0
         for n in nodes:
@@ -2907,7 +2910,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         now_dt = datetime.now(timezone.utc)
         _fresh_cut, _online_cut = live_cutoff_strings(now_dt)
         out = {}
-        for row in connection.execute("SELECT * FROM nodes ORDER BY id").fetchall():
+        for row in connection.execute("SELECT * FROM nodes ORDER BY sort_order ASC, id ASC").fetchall():
             nid = int(row["id"])
             online = node_online(row["last_seen"], now_dt)
             st = connection.execute(
@@ -2973,7 +2976,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         except Exception:
             _rx = _tx = 0.0
         nodes_out = {}
-        for _n in connection.execute("SELECT id, last_seen FROM nodes ORDER BY id").fetchall():
+        for _n in connection.execute("SELECT id, last_seen FROM nodes ORDER BY sort_order ASC, id ASC").fetchall():
             _nid = int(_n["id"])
             _online = False
             try:
@@ -3029,7 +3032,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
     @login_required
     def nodes_page() -> str:
         connection = get_db()
-        nodes = [_node_view(row) for row in connection.execute("SELECT * FROM nodes ORDER BY id").fetchall()]
+        nodes = [_node_view(row) for row in connection.execute("SELECT * FROM nodes ORDER BY sort_order ASC, id ASC").fetchall()]
         _fresh_cut, _online_cut = live_cutoff_strings()
         for _n in nodes:
             try:
@@ -3090,7 +3093,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
             "nft_loaded": nft_loaded, "kernel": local_kernel, "mem_pct": local_mem_pct,
         }
         port_ranges = {}
-        for _prow in connection.execute("SELECT id, port_min, port_max FROM nodes ORDER BY id").fetchall():
+        for _prow in connection.execute("SELECT id, port_min, port_max FROM nodes ORDER BY sort_order ASC, id ASC").fetchall():
             _pmn, _pmx = int(_prow["port_min"] or 0), int(_prow["port_max"] or 0)
             port_ranges[int(_prow["id"])] = ("%d–%d" % (_pmn, _pmx)) if (_pmn and _pmx) else "不限"
         _cu = current_user()
@@ -3142,7 +3145,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         connection = get_db()
         _fresh_cut, _online_cut = live_cutoff_strings()
         nodes = []
-        for row in connection.execute("SELECT * FROM nodes ORDER BY id").fetchall():
+        for row in connection.execute("SELECT * FROM nodes ORDER BY sort_order ASC, id ASC").fetchall():
             view = _node_view(row)
             try:
                 view["display_ip"] = row["display_ip"]
@@ -3343,6 +3346,35 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         response.headers["Cache-Control"] = "no-store"
         return response
 
+    @app.post("/admin/nodes/reorder")
+    @admin_required
+    def admin_nodes_reorder() -> Any:
+        require_csrf()
+        payload = request.get_json(silent=True) or {}
+        raw_order = payload.get("order")
+        if not isinstance(raw_order, list):
+            return jsonify({"ok": False, "error": "排序列表格式无效。"}), 400
+        order: list[int] = []
+        for item in raw_order:
+            if isinstance(item, bool):
+                return jsonify({"ok": False, "error": "排序列表包含无效节点 ID。"}), 400
+            try:
+                nid = int(item)
+            except (TypeError, ValueError):
+                return jsonify({"ok": False, "error": "排序列表包含无效节点 ID。"}), 400
+            if nid in order:
+                return jsonify({"ok": False, "error": "排序列表包含重复节点。"}), 400
+            order.append(nid)
+        connection = get_db()
+        existing = [int(r["id"]) for r in connection.execute("SELECT id FROM nodes ORDER BY sort_order ASC, id ASC").fetchall()]
+        if set(order) != set(existing):
+            return jsonify({"ok": False, "error": "排序列表必须包含全部现有节点，且不能包含未知节点。"}), 400
+        for idx, nid in enumerate(order, start=1):
+            connection.execute("UPDATE nodes SET sort_order = ? WHERE id = ?", (idx, nid))
+        add_audit("node_reorder", "nodes", "order=" + ",".join(str(x) for x in order))
+        connection.commit()
+        return jsonify({"ok": True, "order": order})
+
     @app.post("/admin/nodes")
     @admin_required
     def admin_nodes_create() -> Any:
@@ -3355,9 +3387,10 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         token = secrets.token_urlsafe(32)
         connection = get_db()
         expires_at = (datetime.now(timezone.utc) + timedelta(minutes=10)).strftime(UTC_TIME_FORMAT)
+        next_sort = int(connection.execute("SELECT COALESCE(MAX(sort_order), 0) + 1 FROM nodes").fetchone()[0])
         connection.execute(
-            "INSERT INTO nodes (name, region, token_hash, status, created_at, token_expires_at) VALUES (?, ?, ?, 'pending', ?, ?)",
-            (name, region, hashlib.sha256(token.encode()).hexdigest(), now(), expires_at),
+            "INSERT INTO nodes (name, region, token_hash, status, created_at, token_expires_at, sort_order) VALUES (?, ?, ?, 'pending', ?, ?, ?)",
+            (name, region, hashlib.sha256(token.encode()).hexdigest(), now(), expires_at, next_sort),
         )
         add_audit("node_create", name, f"region={region}")
         connection.commit()
@@ -4526,7 +4559,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         out = {}
         now_dt = datetime.now(timezone.utc)
         _fresh_cut, _online_cut = live_cutoff_strings(now_dt)
-        for row in connection.execute("SELECT id, multiplier, last_seen, metrics FROM nodes ORDER BY id").fetchall():
+        for row in connection.execute("SELECT id, multiplier, last_seen, metrics FROM nodes ORDER BY sort_order ASC, id ASC").fetchall():
             nid = int(row["id"])
             online = node_online(row["last_seen"], now_dt)
             st = connection.execute(
