@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """WebSocket bridge for mochi-agent: one long-lived connection to the node, backed by the local panel HTTP API."""
-import asyncio, hashlib, json, os, sqlite3, urllib.request
+import asyncio, hashlib, http.client, json, os, socket, sqlite3, urllib.request
 import websockets
 try:
     import ctypes as _ctypes
@@ -19,14 +19,64 @@ PANEL = os.environ.get("NFP_INTERNAL_PANEL", "http://127.0.0.1:8108").rstrip("/"
 DB = os.path.join(os.environ.get("PANEL_DATA_DIR", "/var/lib/mochi-forward-panel"), "panel.db")
 HOST = os.environ.get("NFP_WS_HOST", "127.0.0.1")
 PORT = int(os.environ.get("NFP_WS_PORT", "8109"))
+# Local-only internal API transport: gunicorn listens on this Unix socket in
+# addition to 127.0.0.1:8108, so the bridge's per-request HTTP calls never
+# create loopback TCP TIME_WAIT sockets. Falls back to the TCP loopback URL
+# when the socket is absent (old deployment / startup race).
+INTERNAL_SOCKET = (os.environ.get("NFP_INTERNAL_SOCKET") or
+                   os.path.join(os.path.dirname(os.path.abspath(__file__)), "run", "internal.sock"))
 
 
-def _call(path, token, data=None, method="POST"):
+class _UnixHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, socket_path, timeout=15):
+        super().__init__("localhost", timeout=timeout)
+        self._socket_path = socket_path
+
+    def connect(self):
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            sock.settimeout(self.timeout)
+            sock.connect(self._socket_path)
+        except OSError:
+            sock.close()
+            raise
+        self.sock = sock
+
+
+def _call_unix(socket_path, path, token, data=None, method="POST"):
+    body = json.dumps(data).encode() if data is not None else None
+    headers = {"X-Node-Token": token, "Connection": "close"}
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    conn = _UnixHTTPConnection(socket_path, timeout=15)
+    try:
+        conn.request(method, path, body=body, headers=headers)
+        resp = conn.getresponse()
+        raw = resp.read().decode()
+        if resp.status >= 400:
+            raise RuntimeError("panel internal API HTTP %s" % resp.status)
+        return json.loads(raw) if raw else {}
+    finally:
+        conn.close()
+
+
+def _call_tcp(path, token, data=None, method="POST"):
     body = json.dumps(data).encode() if data is not None else None
     req = urllib.request.Request(PANEL + path, data=body, headers={"X-Node-Token": token, "Content-Type": "application/json"}, method=method)
     with urllib.request.urlopen(req, timeout=15) as resp:
         raw = resp.read().decode()
         return json.loads(raw) if raw else {}
+
+
+def _call(path, token, data=None, method="POST"):
+    if INTERNAL_SOCKET and os.path.exists(INTERNAL_SOCKET):
+        try:
+            return _call_unix(INTERNAL_SOCKET, path, token, data, method)
+        except RuntimeError:
+            raise
+        except (OSError, http.client.HTTPException):
+            pass
+    return _call_tcp(path, token, data, method)
 
 
 def _authorized(token):

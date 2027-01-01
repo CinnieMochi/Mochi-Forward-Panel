@@ -29,6 +29,7 @@ from datetime import datetime, timedelta, timezone, tzinfo
 from functools import wraps
 from pathlib import Path
 from typing import Any, Callable, Iterator
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from flask import Flask, abort, current_app, flash, g, jsonify, redirect, render_template, request, send_from_directory, session, url_for
@@ -73,8 +74,8 @@ _connection_cache: tuple[float, dict[str, object]] = (
 )
 _probe_cache: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
 
-PANEL_VERSION = "2.0.31"
-AGENT_VERSION = "agent-v1.0.3"
+PANEL_VERSION = "2.0.32"
+AGENT_VERSION = "agent-v1.0.4"
 AGENT_REMOTE_UPDATE_MIN = (1, 0, 3)
 PANEL_UNINSTALL_COMMAND = "curl -fsSL https://raw.githubusercontent.com/CinnieMochi/Mochi-Forward-Panel/main/install.sh -o /tmp/nfp-install.sh && sudo bash /tmp/nfp-install.sh --uninstall --yes --purge"
 AGENT_UNINSTALL_COMMAND = """sudo bash -c 'systemctl disable --now mochi-agent 2>/dev/null || true; command -v rc-service >/dev/null 2>&1 && rc-service mochi-agent stop 2>/dev/null || true; rm -f /etc/systemd/system/mochi-agent.service /etc/init.d/mochi-agent /usr/local/sbin/mochi-agent.py /etc/nftables.d/port-forward.conf /etc/sysctl.d/99-mochi-agent-forward.conf /tmp/mochi-agent.sh /tmp/mochi-agent-update.sh /var/log/mochi-agent.log; rm -rf /etc/mochi-agent; rmdir /etc/nftables.d 2>/dev/null || true; if [ -f /run/mochi-agent.pid ]; then kill "$(cat /run/mochi-agent.pid)" 2>/dev/null || true; rm -f /run/mochi-agent.pid; fi; pkill -x mochi-agent 2>/dev/null || true; command -v rc-update >/dev/null 2>&1 && rc-update del mochi-agent >/dev/null 2>&1 || true; command -v update-rc.d >/dev/null 2>&1 && update-rc.d -f mochi-agent remove >/dev/null 2>&1 || true; systemctl daemon-reload 2>/dev/null || true; systemctl reset-failed mochi-agent 2>/dev/null || true; nft delete table ip port_forward 2>/dev/null || true; echo mochi-agent-removed-deps-retained'"""
@@ -1571,7 +1572,7 @@ def refresh_live_observability(app: Flask) -> None:
     try:
         rules = connection.execute(
             "SELECT destination_ip, destination_port FROM forward_rules "
-            "WHERE paused_reason='' ORDER BY id"
+            "WHERE paused_reason='' AND node_id = 0 ORDER BY id"
         ).fetchall()
     finally:
         connection.close()
@@ -1983,7 +1984,7 @@ rm -f /etc/mochi-agent/updating
 cat > /usr/local/sbin/mochi-agent.py <<'PYEOF'
 #!/usr/bin/env python3
 """Mochi Forward node agent (WebSocket long connection + metrics reporting)."""
-import asyncio, hashlib, json, os, platform, re, shutil, socket, subprocess, time
+import asyncio, hashlib, json, os, platform, re, shutil, socket, struct, subprocess, time
 try:
     import ctypes as _ctypes
     _libc = _ctypes.CDLL(None)
@@ -1992,7 +1993,7 @@ try:
 except Exception:
     pass
 
-AGENT_VERSION = "agent-v1.0.3"
+AGENT_VERSION = "agent-v1.0.4"
 PANEL = os.environ.get("NFP_PANEL", "").rstrip("/")
 TOKEN = os.environ.get("NFP_TOKEN", "")
 STATE_PATH = "/etc/mochi-agent/state.json"
@@ -2276,8 +2277,20 @@ def _latency(host, port, timeout=0.8):
     try:
         t0 = time.perf_counter()
         s = socket.create_connection((str(host), int(port)), timeout=timeout)
-        s.close()
-        return round((time.perf_counter() - t0) * 1000, 1)
+        elapsed = round((time.perf_counter() - t0) * 1000, 1)
+        # Close the handshake-only probe socket with RST (SO_LINGER 0) so a
+        # 1-second probe cadence does not accumulate 60s TIME_WAIT sockets or
+        # 120s conntrack TIME_WAIT entries on the node. Failure to set the
+        # option must never turn a successful probe into a null latency.
+        try:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        except Exception:
+            pass
+        try:
+            s.close()
+        except Exception:
+            pass
+        return elapsed
     except Exception:
         return None
 
@@ -2830,6 +2843,40 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
             status = {"nft_available": False, "nft_table_loaded": False, "ip_forward": False, "firewall_available": False, "firewall": f"检测失败：{exc}"}
         past_packages = connection.execute("SELECT * FROM traffic_packages WHERE owner_id = ? AND expires_at <= ? ORDER BY id DESC LIMIT 6", (user["id"], now())).fetchall()
         return render_template("overview.html", **page_context(ov=ov, status=status, packages=packages, other_packages=other_packages, past_packages=past_packages))
+
+    def _rules_return_target() -> str:
+        """Safe same-site URL to return to after a rule create/edit/delete/toggle.
+
+        The rule dialogs post the current page as a hidden next field. Only
+        local absolute paths for known rule pages are accepted (no scheme/host,
+        no protocol-relative //, no backslash or control characters), so the
+        value can never turn into an open redirect. Falls back to a same-host
+        Referer and finally to /rules.
+        """
+        candidate = (request.form.get("next") or "").strip()
+        if not candidate:
+            referrer = request.referrer or ""
+            if referrer:
+                try:
+                    parsed_ref = urlsplit(referrer)
+                except Exception:
+                    parsed_ref = None
+                if parsed_ref is not None and (not parsed_ref.netloc or parsed_ref.netloc == request.host):
+                    candidate = parsed_ref.path + (("?" + parsed_ref.query) if parsed_ref.query else "")
+        if candidate and not any(ch in candidate for ch in ("\r", "\n", "\\")):
+            try:
+                parsed = urlsplit(candidate)
+            except Exception:
+                parsed = None
+            if (
+                parsed is not None
+                and not parsed.scheme
+                and not parsed.netloc
+                and parsed.path in ("/", "/rules", "/admin/rules")
+            ):
+                if parsed.path != "/admin/rules" or str(current_user()["role"]) == "admin":
+                    return parsed.path + (("?" + parsed.query) if parsed.query else "")
+        return url_for("rules_page")
 
     @app.get("/rules")
     @login_required
@@ -3536,7 +3583,16 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         return response
 
     def _require_internal_agent_request() -> None:
-        if request.headers.get("X-Forwarded-For") or request.headers.get("Forwarded") or request.headers.get("X-Real-IP") or request.remote_addr not in ("127.0.0.1", "::1"):
+        # Node-facing endpoints are reachable only from loopback (ws_agent
+        # HTTP bridge) or from the private Unix domain socket (no IP address,
+        # filesystem permissions 0700). Requests that carry proxy forwarding
+        # headers came through Caddy from the public Internet and are refused.
+        if (
+            request.headers.get("X-Forwarded-For")
+            or request.headers.get("Forwarded")
+            or request.headers.get("X-Real-IP")
+            or request.remote_addr not in (None, "", "127.0.0.1", "::1")
+        ):
             abort(404)
 
     @app.post("/api/agent/heartbeat")
@@ -3858,7 +3914,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
                 flash("端口转发已添加并加载。" + (" " + " ".join(warnings) if warnings else ""), "success")
         except (ValueError, NftOperationError) as exc:
             flash(str(exc), "error")
-        return redirect(url_for("overview"))
+        return redirect(_rules_return_target())
 
     @app.post("/rules/<int:rule_id>/edit")
     @login_required
@@ -4017,7 +4073,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
             flash("转发规则已修改并重新加载。" + (" " + " ".join(warnings) if warnings else ""), "success")
         except (ValueError, NftOperationError) as exc:
             flash(str(exc), "error")
-        return redirect(url_for("overview"))
+        return redirect(_rules_return_target())
 
     @app.post("/rules/<int:rule_id>/delete")
     @login_required
@@ -4070,7 +4126,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
             flash("端口转发已删除。" + (" " + " ".join(warnings) if warnings else ""), "success")
         except NftOperationError as exc:
             flash(str(exc), "error")
-        return redirect(url_for("overview"))
+        return redirect(_rules_return_target())
 
     @app.post("/rules/<int:rule_id>/toggle")
     @login_required
@@ -4081,7 +4137,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         row = connection.execute("SELECT * FROM forward_rules WHERE id = ?", (rule_id,)).fetchone()
         if row is None:
             flash("这条规则不存在或已被删除。", "error")
-            return redirect(url_for("overview"))
+            return redirect(_rules_return_target())
         if user["role"] != "admin" and int(row["owner_id"]) != int(user["id"]):
             abort(403)
         current = str(row["paused_reason"] or "")
@@ -4100,7 +4156,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
                 action, message, level = "rule_enabled", "规则已启用，节点将在 1 秒内恢复该转发。", "success"
         else:
             flash(f"该规则当前受账户策略限制（{pause_label(current)}），无法手动启用。", "error")
-            return redirect(request.referrer or url_for("rules_page"))
+            return redirect(_rules_return_target())
         connection.execute(
             "UPDATE forward_rules SET paused_reason = ?, manual_disabled = ? WHERE id = ?",
             (new_pause, 1 if new_pause == "manual" else 0, rule_id),
@@ -4119,9 +4175,9 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
                 connection.execute("UPDATE forward_rules SET paused_reason = ?, manual_disabled = ? WHERE id = ?", (current, int(row["manual_disabled"] or 0), rule_id))
                 connection.commit()
                 flash(str(exc), "error")
-                return redirect(request.referrer or url_for("rules_page"))
+                return redirect(_rules_return_target())
         flash(message, level)
-        return redirect(request.referrer or url_for("rules_page"))
+        return redirect(_rules_return_target())
 
     @app.get("/api/admin/users_live")
     @admin_required

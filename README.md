@@ -1,6 +1,6 @@
 # Mochi Forward Panel
 
-> 基于 nftables 的端口转发管理面板（**v2.0.31**）—— 多节点 Agent、WebSocket 长连接、实时流量/连接/延迟监控、全站管理与审计、一键安装菜单。
+> 基于 nftables 的端口转发管理面板（**v2.0.32**）—— 多节点 Agent、WebSocket 长连接、实时流量/连接/延迟监控、全站管理与审计、一键安装菜单。
 
 ## 一键安装（GitHub，交互式菜单）
 
@@ -72,16 +72,16 @@
 
 ### 节点 Agent 版本规则
 
-- Agent 版本当前为 **agent-v1.0.3**（从 agent-v1.0.1 起）（top 进程名 mochi-agent；ps aux 完整命令行仍为 /usr/bin/python3 /usr/local/sbin/mochi-agent.py）
+- Agent 版本当前为 **agent-v1.0.4**（从 agent-v1.0.1 起）（top 进程名 mochi-agent；ps aux 完整命令行仍为 /usr/bin/python3 /usr/local/sbin/mochi-agent.py）
 - **只有更新内容涉及 Agent 脚本时才递增 Agent 版本**；仅面板/界面/统计逻辑改动不改 Agent 版本
-- 面板版本独立维护（当前 **v2.0.31**）
+- 面板版本独立维护（当前 **v2.0.32**）
 
 ## 架构
 
     浏览器 ──HTTPS──▶ Caddy ──┬─▶ 127.0.0.1:8108  Flask 面板 (gunicorn: mochi-forward-panel)
                                └─ /agent/ws ─▶ 127.0.0.1:8109  ws_agent.py (mochi-forward-ws)
                                                           ▲
-    节点机 mochi-agent (agent-v1.0.3) ── WSS 443 (Bearer token) ┘
+    节点机 mochi-agent (agent-v1.0.4) ── WSS 443 (Bearer token) ┘
        · 每秒 report：规则延迟探测、nft 计数、连接数、系统指标
        · 每 10 秒 heartbeat：hostname、公网地址、Agent 版本、内核/负载等
        · 收到 rules 帧 → nft -c -f 校验 → 单事务原子应用
@@ -167,6 +167,7 @@
 
 ## 版本记录
 
+- **v2.0.32**：降低面板机与节点机连接残留（保持全部探测/上报/页面刷新频率不变）——ws_agent 调用面板内部 API 改走 gunicorn 本机 Unix 域套接字（/opt/mochi-forward-panel/run/internal.sock，目录 0700、umask 077，仅本机可访问，失败自动回退 127.0.0.1:8108），不再为每次内部请求产生回环 TCP TIME-WAIT；面板可观测线程只探测本机规则（node_id=0）目标，远端规则延迟继续由节点 Agent 每秒上报，移除无用途的面板外网探测；Agent v1.0.4 的延迟探测握手后以 SO_LINGER RST 关闭（仍为每规则每秒 1 次，延迟值不变），节点 socket 不再残留 TIME-WAIT，conntrack 探测条目由 120s TIME_WAIT 变为约 10s CLOSE；修复转发规则新增/修改/删除/启停完成后跳回概览页的问题，改为按隐藏 next 字段或同源 Referer 安全返回当前规则页面（校验为站内路径，杜绝开放重定向），并核对其余页面操作均停留在本页
 - **v2.0.31**：修复节点管理排序模式下排序工具栏与节点卡片网格左右不对齐的问题——.node-sort-toolbar 原先的 margin:0 0 12px 覆盖了 .shell > * 的水平 auto 居中，导致工具栏贴到内容区左侧而卡片网格居中（宽屏偏差可达数百像素）；改为 margin:0 auto 12px，与节点卡片网格及页面其余面板保持相同的 max-width:1432px 与自动居中，桌面/平板/手机断点左右边缘完全一致
 - **v2.0.30**：节点管理支持自定义节点卡片展示顺序（nodes.sort_order）：页头「调整顺序」进入排序模式，可拖拽卡片手柄或使用 ↑/↓ 按钮调整，保存后生效/取消可还原；新增 POST /admin/nodes/reorder（admin + CSRF + 完整性校验 + node_reorder 审计）；节点管理、可用节点、全站概览节点表、节点下拉与实时接口统一按 sort_order,id 排序；新节点自动追加到末尾；旧节点启动时按原 id 顺序回填 sort_order
 - **v2.0.29**：节点管理卡片 TCP/UDP 指标在 Agent 上报环境不支持（null）时初始渲染显示 — 而非 None，与实时轮询的 — 展示保持一致

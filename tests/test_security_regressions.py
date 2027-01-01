@@ -1,4 +1,5 @@
 import hashlib
+import json
 import os
 import re
 import sqlite3
@@ -1294,11 +1295,11 @@ class SecurityRegressionTests(unittest.TestCase):
         for needle in (
             "apt-get", "dnf", "yum", "apk", "pacman", "zypper", "nftables",
             "python3-websockets", "python3-pip", "list tables", "ip_forward",
-            f'AGENT_VERSION = "{AGENT_VERSION}"', "agent-v1.0.3", "pick_python",
+            f'AGENT_VERSION = "{AGENT_VERSION}"', "agent-v1.0.4", "pick_python",
             "Python 3.8+", "platform.json", "os-release", "openrc", "sysv",
             "/etc/init.d/mochi-agent", "_cgroup_metrics", "_conntrack_counts",
             "_schedule_agent_update", 'msg.get("type") == "agent_update"',
-            "run_in_executor",
+            "run_in_executor", "SO_LINGER", 'struct.pack("ii", 1, 0)',
         ):
             self.assertIn(needle, installer)
         self.assertNotIn("asyncio.to_thread", installer)
@@ -1310,6 +1311,10 @@ class SecurityRegressionTests(unittest.TestCase):
         ws_text = (Path(__file__).resolve().parent.parent / "ws_agent.py").read_text(encoding="utf-8")
         self.assertIn('"agent_update"', ws_text)
         self.assertIn("last_update_key", ws_text)
+        self.assertIn("_UnixHTTPConnection", ws_text)
+        self.assertIn("INTERNAL_SOCKET", ws_text)
+        self.assertIn("socket.AF_UNIX", ws_text)
+        self.assertIn("_call_tcp", ws_text)
 
     def test_agent_update_check_trigger_and_heartbeat_completion(self):
         admin = self.web.test_client()
@@ -1398,6 +1403,249 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertIn('id="agent-uninstall-cmd">sudo bash -c', html)
         self.assertIn("mochi-agent-removed-deps-retained", html)
         self.assertIn("kill &#34;$(cat /run/mochi-agent.pid)&#34;", html)
+
+    def test_rule_mutations_stay_on_current_page_with_safe_next(self):
+        admin = self.web.test_client()
+        member = self.web.test_client()
+        self.login(admin, "admin", "PreviewOnly!2026")
+        self.login(member, "member", "MemberPass!2026")
+        connection = sqlite3.connect(self.web.config["DATABASE"])
+        try:
+            admin_id = connection.execute("SELECT id FROM users WHERE username='admin'").fetchone()[0]
+            member_id = connection.execute("SELECT id FROM users WHERE username='member'").fetchone()[0]
+            connection.execute("INSERT INTO nodes (id, name, token_hash, status, created_at) VALUES (1, 'test-node', 'hash-redirect', 'online', '2026-01-01 00:00:00 UTC')")
+            for uid in (admin_id, member_id):
+                connection.execute("INSERT INTO node_assignments (node_id, user_id, port_start, port_end, created_at) VALUES (1, ?, 10000, 10999, '2026-01-01 00:00:00 UTC')", (uid,))
+            rule_id = connection.execute(
+                """INSERT INTO forward_rules
+                   (listen_port, destination_ip, destination_port, owner_id, node_id,
+                    inbound_limit_mbps, outbound_limit_mbps, paused_reason, manual_disabled, created_at)
+                   VALUES (10140, '8.8.8.8', 443, ?, 1, 0, 0, 'manual', 1, '2026-01-01 00:00:00 UTC')""",
+                (member_id,),
+            ).lastrowid
+            connection.commit()
+        finally:
+            connection.close()
+        mtok = csrf_token(member.get("/rules"))
+        base_edit = {
+            "csrf_token": mtok, "node_id": "1", "listen_port": "10140", "destination_ip": "1.1.1.1",
+            "destination_port": "8443", "protocol": "both", "note": "edit", "enabled": "1",
+        }
+        patches = (
+            patch("app.NftManager.apply_rules"),
+            patch("app.NftManager.listening_port_in_use", return_value=False),
+            patch("app.NftManager.firewall_open", return_value=[]),
+            patch("app.NftManager.firewall_close", return_value=[]),
+            patch("app.TrafficMonitor.sample", return_value={}),
+        )
+        with patches[0], patches[1], patches[2], patches[3], patches[4]:
+            page = member.get("/rules").get_data(as_text=True)
+            self.assertIn('name="next"', page)
+            self.assertIn('value="/rules"', page)
+            resp = member.post(f"/rules/{rule_id}/edit", data=dict(base_edit, next="/rules?node=1"))
+            self.assertEqual(resp.status_code, 302)
+            self.assertEqual(resp.headers["Location"], "/rules?node=1")
+            for evil, expected in (
+                ("https://evil.example/phish", "/rules"),
+                ("//evil.example/x", "/rules"),
+                ("/admin/rules", "/rules"),
+                ("/rules\r\nSet-Cookie: evil=1", "/rules"),
+            ):
+                resp = member.post(f"/rules/{rule_id}/edit", data=dict(base_edit, next=evil))
+                self.assertEqual(resp.status_code, 302)
+                self.assertEqual(resp.headers["Location"], expected, evil)
+            # Referer fallback is used only when it is same-host.
+            resp = member.post(f"/rules/{rule_id}/edit", data=dict(base_edit), headers={"Referer": "https://evil.example/rules"})
+            self.assertEqual(resp.headers["Location"], "/rules")
+            resp = member.post(f"/rules/{rule_id}/edit", data=dict(base_edit), headers={"Referer": "http://localhost/rules?node=9"})
+            self.assertEqual(resp.headers["Location"], "/rules?node=9")
+            # Toggle / create / delete all stay on the originating page.
+            resp = member.post(f"/rules/{rule_id}/toggle", data={"csrf_token": mtok, "next": "/rules?node=1"})
+            self.assertEqual(resp.status_code, 302)
+            self.assertEqual(resp.headers["Location"], "/rules?node=1")
+            resp = member.post("/rules", data={
+                "csrf_token": mtok, "node_id": "1", "listen_port": "10141", "destination_ip": "9.9.9.9",
+                "destination_port": "443", "protocol": "both", "note": "new", "enabled": "1", "next": "/rules?node=2",
+            })
+            self.assertEqual(resp.status_code, 302)
+            self.assertEqual(resp.headers["Location"], "/rules?node=2")
+            resp = member.post(f"/rules/{rule_id}/delete", data={"csrf_token": mtok, "confirm_delete": "1", "next": "/rules?node=3"})
+            self.assertEqual(resp.status_code, 302)
+            self.assertEqual(resp.headers["Location"], "/rules?node=3")
+            # Admin rules page stays on /admin/rules when that is the origin.
+            atok = csrf_token(admin.get("/admin/rules"))
+            admin_page = admin.get("/admin/rules").get_data(as_text=True)
+            self.assertIn('name="next"', admin_page)
+            resp = admin.post("/rules", data={
+                "csrf_token": atok, "owner_id": str(member_id), "node_id": "1", "listen_port": "10142",
+                "destination_ip": "9.9.9.8", "destination_port": "443", "protocol": "tcp",
+                "note": "admin new", "enabled": "1", "next": "/admin/rules?tab=1",
+            })
+            self.assertEqual(resp.status_code, 302)
+            self.assertEqual(resp.headers["Location"], "/admin/rules?tab=1")
+        # All other mutation pages already redirect to their own page.
+        connection = sqlite3.connect(self.web.config["DATABASE"])
+        try:
+            created = connection.execute("SELECT id FROM forward_rules WHERE listen_port=10142").fetchone()
+        finally:
+            connection.close()
+        self.assertIsNotNone(created)
+        with patch("app.NftManager.apply_rules"), patch("app.TrafficMonitor.sample", return_value={}):
+            resp = admin.post("/admin/nodes", data={"csrf_token": csrf_token(admin.get("/admin/nodes")), "name": "node-stay", "region": ""})
+            self.assertEqual(resp.status_code, 302)
+            self.assertEqual(resp.headers["Location"], "/admin/nodes")
+            resp = admin.post("/users", data={
+                "csrf_token": csrf_token(admin.get("/users")), "username": "stayuser", "email": "stay@example.com",
+                "password": "StayPass!2026", "identity_id": "STAY0001",
+            })
+            self.assertEqual(resp.status_code, 302)
+            self.assertEqual(resp.headers["Location"], "/users")
+
+    def test_live_observability_only_probes_local_rules(self):
+        from app import refresh_live_observability
+        connection = sqlite3.connect(self.web.config["DATABASE"])
+        try:
+            owner_id = connection.execute("SELECT id FROM users WHERE username='member'").fetchone()[0]
+            connection.execute(
+                """INSERT INTO forward_rules
+                   (listen_port, destination_ip, destination_port, owner_id, node_id,
+                    inbound_limit_mbps, outbound_limit_mbps, paused_reason, created_at)
+                   VALUES (10150, '203.0.113.10', 443, ?, 0, 0, 0, '', '2026-01-01 00:00:00 UTC')""",
+                (owner_id,),
+            )
+            connection.execute(
+                """INSERT INTO forward_rules
+                   (listen_port, destination_ip, destination_port, owner_id, node_id,
+                    inbound_limit_mbps, outbound_limit_mbps, paused_reason, created_at)
+                   VALUES (10151, '203.0.113.20', 8443, ?, 7, 0, 0, '', '2026-01-01 00:00:00 UTC')""",
+                (owner_id,),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+        with (
+            patch("app.NftManager.connection_snapshot", return_value={"ports": {}, "tcp_ports": {}, "udp_ports": {}}),
+            patch("app.probe_tcp", return_value={"reachable": True, "latency_ms": 1.2}) as probe,
+        ):
+            refresh_live_observability(self.web)
+        self.assertEqual([call.args for call in probe.call_args_list], [("203.0.113.10", 443)])
+
+    def test_ws_agent_unix_socket_call_and_tcp_fallback(self):
+        import http.server
+        import socket
+        import socketserver
+        import threading
+        import ws_agent
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                payload = json.dumps({
+                    "path": self.path,
+                    "token": self.headers.get("X-Node-Token"),
+                }).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, *args):
+                pass
+
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+
+        # The real AF_UNIX round-trip runs on platforms that provide AF_UNIX
+        # (Linux CI); Windows test hosts exercise the same routing with a mock.
+        if hasattr(socket, "AF_UNIX") and hasattr(socketserver, "UnixStreamServer"):
+            class UnixServer(socketserver.UnixStreamServer):
+                allow_reuse_address = True
+
+            sock_path = os.path.join(tmpdir.name, "internal.sock")
+            unix_srv = UnixServer(sock_path, Handler)
+            unix_thread = threading.Thread(target=unix_srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+            unix_thread.start()
+            try:
+                with patch.object(ws_agent, "INTERNAL_SOCKET", sock_path):
+                    result = ws_agent._call("/api/agent/rules", "token-unix", None, "GET")
+                self.assertEqual(result, {"path": "/api/agent/rules", "token": "token-unix"})
+            finally:
+                unix_srv.shutdown()
+                unix_srv.server_close()
+        else:
+            with patch.object(ws_agent, "INTERNAL_SOCKET", "/tmp/fake.sock"), \
+                 patch.object(ws_agent.os.path, "exists", return_value=True), \
+                 patch.object(ws_agent, "_call_unix", return_value={"via": "unix"}) as unix_call:
+                self.assertEqual(ws_agent._call("/api/agent/rules", "token-unix", None, "GET"), {"via": "unix"})
+            unix_call.assert_called_once_with("/tmp/fake.sock", "/api/agent/rules", "token-unix", None, "GET")
+
+        tcp_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        tcp_port = tcp_srv.server_address[1]
+        tcp_thread = threading.Thread(target=tcp_srv.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        tcp_thread.start()
+        try:
+            # Missing socket file -> TCP loopback fallback.
+            with patch.object(ws_agent, "INTERNAL_SOCKET", os.path.join(tmpdir.name, "missing.sock")), \
+                 patch.object(ws_agent, "PANEL", "http://127.0.0.1:%d" % tcp_port):
+                result = ws_agent._call("/api/agent/rules", "token-tcp", None, "GET")
+            self.assertEqual(result, {"path": "/api/agent/rules", "token": "token-tcp"})
+            # Present socket that fails to connect -> TCP loopback fallback.
+            with patch.object(ws_agent, "INTERNAL_SOCKET", os.path.join(tmpdir.name, "broken.sock")), \
+                 patch.object(ws_agent.os.path, "exists", return_value=True), \
+                 patch.object(ws_agent, "_call_unix", side_effect=OSError("stale socket")), \
+                 patch.object(ws_agent, "PANEL", "http://127.0.0.1:%d" % tcp_port):
+                result = ws_agent._call("/api/agent/rules", "token-tcp", None, "GET")
+            self.assertEqual(result, {"path": "/api/agent/rules", "token": "token-tcp"})
+        finally:
+            tcp_srv.shutdown()
+            tcp_srv.server_close()
+
+    def test_panel_internal_transport_and_probe_changes_are_present(self):
+        root = Path(__file__).resolve().parent.parent
+        serve = (root / "deploy" / "serve.sh").read_text(encoding="utf-8")
+        self.assertIn('--bind "unix:', serve)
+        self.assertIn("umask 077", serve)
+        self.assertIn("chmod 700", serve)
+        self.assertIn('rm -f "$INTERNAL_SOCKET"', serve)
+        app_src = (root / "app.py").read_text(encoding="utf-8")
+        self.assertIn("SO_LINGER", app_src)
+        self.assertIn('struct.pack("ii", 1, 0)', app_src)
+        self.assertIn("WHERE paused_reason='' AND node_id = 0 ORDER BY id", app_src)
+
+    def test_internal_agent_api_accepts_unix_socket_and_rejects_proxied_requests(self):
+        admin = self.web.test_client()
+        self.login(admin, "admin", "PreviewOnly!2026")
+        connection = sqlite3.connect(self.web.config["DATABASE"])
+        try:
+            token = "unix-socket-token"
+            stamp = now()
+            connection.execute(
+                "INSERT INTO nodes (id, name, token_hash, status, created_at, last_seen, agent_version) VALUES (1, 'node-unix', ?, 'online', ?, ?, 'agent-v1.0.4')",
+                (hashlib.sha256(token.encode()).hexdigest(), stamp, stamp),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+        # Unix-domain-socket requests have no IP address in REMOTE_ADDR.
+        ok = admin.get("/api/agent/rules", headers={"X-Node-Token": token}, environ_base={"REMOTE_ADDR": ""})
+        self.assertEqual(ok.status_code, 200)
+        self.assertIn("nft_sha256", ok.get_json())
+        hb = admin.post("/api/agent/heartbeat", headers={"X-Node-Token": token},
+                        json={"hostname": "h", "address": "10.0.0.1", "agent_version": "agent-v1.0.4", "info": {}},
+                        environ_base={"REMOTE_ADDR": ""})
+        self.assertEqual(hb.status_code, 200)
+        rep = admin.post("/api/agent/report", headers={"X-Node-Token": token},
+                         json={"system": {}, "rules": {}}, environ_base={"REMOTE_ADDR": ""})
+        self.assertEqual(rep.status_code, 200)
+        # Anything proxied (public via Caddy) or from a non-loopback address is refused.
+        proxied = admin.get("/api/agent/rules", headers={"X-Node-Token": token, "X-Forwarded-For": "203.0.113.50"})
+        self.assertEqual(proxied.status_code, 404)
+        forwarded = admin.get("/api/agent/rules", headers={"X-Node-Token": token, "Forwarded": "for=203.0.113.50"})
+        self.assertEqual(forwarded.status_code, 404)
+        remote = admin.get("/api/agent/rules", headers={"X-Node-Token": token}, environ_base={"REMOTE_ADDR": "203.0.113.50"})
+        self.assertEqual(remote.status_code, 404)
+        no_token = admin.get("/api/agent/rules", environ_base={"REMOTE_ADDR": ""})
+        self.assertEqual(no_token.status_code, 401)
 
     def test_node_sort_toolbar_css_aligned_with_node_grid(self):
         root = Path(__file__).resolve().parent.parent
